@@ -653,6 +653,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
             }
         }
 
+        // todo: store locks taken
         if (!outputLocks.lockPaths(lockFiles, "", false)) {
             Activity act(
                 *logger,
@@ -692,6 +693,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
                     continue;
                 auto storePath = status.known->path;
                 debug("removing invalid path '%s'", worker.store.printStorePath(status.known->path));
+                // todo: premature output deletion
                 deletePath(localStore->toRealPath(storePath));
             }
         }

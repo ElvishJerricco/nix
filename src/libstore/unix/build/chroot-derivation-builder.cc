@@ -36,6 +36,7 @@ void ChrootDerivationBuilder::prepareSandbox()
 {
     // Set up chroot parameters
     BuildChrootParams params{
+        // todo: chroot dir path
         .chrootParentDir = store->toRealPath(drvPath) + ".chroot",
         .useUidRange = drvOptions.useUidRange(drv),
         .isSandboxed = derivationType.isSandboxed(),
@@ -107,6 +108,7 @@ void ChrootDerivationBuilder::cleanupBuild(bool force)
             std::filesystem::path p = store->toRealPath(status.known->path);
             std::filesystem::path chrootPath = chrootRootDir / p.relative_path();
             if (pathExists(chrootPath))
+                // todo: move failed outputs
                 std::filesystem::rename(chrootPath, p);
         }
 

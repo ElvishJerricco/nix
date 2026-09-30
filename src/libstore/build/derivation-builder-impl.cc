@@ -339,6 +339,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
                 deletePath(actualPath);
                 movePath(rewriteTempDir / tmpName.path(), actualPath);
 
+                // todo: canonicalise before move
                 /* FIXME: set proper permissions in restorePath() so
                    we don't have to do another traversal. */
                 canonicalisePathMetaData(
@@ -449,6 +450,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
 
             auto tmpOutput = tempDir / "x";
 
+            // todo: fs move semantics
             /* Copy files to break stale file descriptors. copyRecursive below will use
                reflinking to optimise the copying overhead. */
             auto pathAccessor = makeFSSourceAccessor(actualPath);
@@ -544,6 +546,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
             /* Don't wait on lock for the hash-mismatching fixed-output
                derivation case, to avoid a deadlock in the case where a build
                with the correct hash is in progress. */
+            // todo: lock new CA path
             bool locked = dynamicOutputLock.lockPaths({store->toRealPath(newInfo.path)}, "", !optFixedPath);
 
             /* If we can't lock the correct path, clean up and bail now. */
@@ -563,6 +566,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
         if (store->toRealPath(newInfo.path) != actualPath) {
             if (buildMode == bmRepair) {
                 /* Path already exists, need to replace it */
+                // todo: repair by replacing with new output
                 replaceValidPath(store->toRealPath(newInfo.path), actualPath);
             } else if (buildMode == bmCheck) {
                 /* Path already exists, and we want to compare, so we leave out
@@ -574,6 +578,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
                 /* Can delete our scratch copy now. */
                 deletePath(actualPath);
             } else {
+                // todo: put the new output in the final place
                 auto destPath = store->toRealPath(newInfo.path);
                 deletePath(destPath);
                 movePath(actualPath, destPath);
@@ -588,6 +593,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
                 if (newInfo.narHash != oldInfo.narHash) {
                     auto * diffHook = localSettings.getDiffHook();
                     if (diffHook || settings.keepFailed) {
+                        // todo: move mismatched outputs
                         auto dst = store->toRealPath(newInfo.path);
                         dst += ".check";
                         deletePath(dst);
@@ -636,6 +642,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
                     debug("unreferenced input: '%1%'", store->printStorePath(i));
             }
 
+            // todo: optimise output
             if (!localStore.isValidPath(newInfo.path))
                 localStore.optimisePath(
                     store->toRealPath(newInfo.path), NoRepair); // FIXME: combine with scanForReferences()

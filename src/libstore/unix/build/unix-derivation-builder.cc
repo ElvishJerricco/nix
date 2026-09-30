@@ -304,6 +304,7 @@ AutoCloseFD UnixDerivationBuilderImpl::startBuild()
             continue;
 
         /* Ensure scratch path is ours to use. */
+        // todo: delete outputs we've gained access to write
         deletePath(store->printStorePath(scratchPath));
 
         /* Rewrite and unrewrite paths */
@@ -960,6 +961,7 @@ void UnixDerivationBuilderImpl::cleanupBuild(bool force)
     if (force) {
         /* Delete unused redirected outputs (when doing hash rewriting). */
         for (auto & i : redirectedOutputs)
+            // todo: delete unused outputs
             deletePath(store->toRealPath(i.second));
     }
 
