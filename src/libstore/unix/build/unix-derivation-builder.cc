@@ -274,7 +274,7 @@ AutoCloseFD UnixDerivationBuilderImpl::startBuild()
            contents of the new outputs to replace the dummy strings
            with the actual hashes. */
         auto scratchPath = !status.known ? makeFallbackPath(outputName)
-                           : !needsHashRewrite()
+                           : !buildsInRealStore()
                                /* Can always use original path in sandbox */
                                ? status.known->path
                                : !status.known->isPresent()
@@ -322,7 +322,7 @@ AutoCloseFD UnixDerivationBuilderImpl::startBuild()
 
     prepareSandbox();
 
-    if (needsHashRewrite() && pathExists(homeDir))
+    if (buildsInRealStore() && pathExists(homeDir))
         throw Error(
             "home directory %1% exists; please remove it to assure purity of builds without sandboxing",
             PathFmt(homeDir));

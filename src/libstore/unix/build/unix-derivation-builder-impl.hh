@@ -135,7 +135,7 @@ protected:
     /**
      * Whether we need to perform hash rewriting if there are valid output paths.
      */
-    virtual bool needsHashRewrite()
+    virtual bool buildsInRealStore()
     {
         return true;
     }

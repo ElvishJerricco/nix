@@ -88,9 +88,7 @@ Strings ChrootDerivationBuilder::getPreBuildHookArgs()
 
 std::filesystem::path ChrootDerivationBuilder::realPathInHost(const StorePath & p)
 {
-    // FIXME: why the needsHashRewrite() conditional?
-    return !needsHashRewrite() ? chrootRootDir / std::filesystem::path{store->printStorePath(p)}.relative_path()
-                               : store->toRealPath(p);
+    return chrootRootDir / std::filesystem::path{store->printStorePath(p)}.relative_path();
 }
 
 void ChrootDerivationBuilder::cleanupBuild(bool force)

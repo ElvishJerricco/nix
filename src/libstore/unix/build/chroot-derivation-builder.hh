@@ -30,7 +30,7 @@ public:
 
     PathsInChroot pathsInChroot;
 
-    inline bool needsHashRewrite() override
+    inline bool buildsInRealStore() override
     {
         return false;
     }
