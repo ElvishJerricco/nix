@@ -9,6 +9,7 @@ if isTestOnNixOS; then
 
   export NIX_USER_CONF_FILES="$test_nix_conf"
   mkdir -p "$test_nix_conf_dir" "$TEST_HOME"
+  mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
   ! test -e "$test_nix_conf"
   cat > "$test_nix_conf" <<EOF
 # TODO: this is not needed for all tests and prevents stable commands from be tested in isolation
@@ -36,6 +37,7 @@ if [[ -e "$TEST_ROOT" ]]; then
 fi
 mkdir -p "$TEST_ROOT"
 mkdir "$TEST_HOME"
+mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
 
 mkdir "$NIX_STORE_DIR"
 mkdir "$NIX_LOCALSTATE_DIR"

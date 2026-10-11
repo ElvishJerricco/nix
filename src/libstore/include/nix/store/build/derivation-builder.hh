@@ -190,6 +190,8 @@ public:
     DerivationBuilder() = default;
     virtual ~DerivationBuilder() = default;
 
+    virtual std::unique_ptr<Activity> acquireResources() = 0;
+
     /**
      * Set up build environment / sandbox, acquiring resources (e.g.
      * locks as needed). After this is run, the builder should be

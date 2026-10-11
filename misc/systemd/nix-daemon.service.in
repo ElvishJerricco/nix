@@ -12,6 +12,7 @@ KillMode=process
 LimitNOFILE=1048576
 TasksMax=1048576
 Delegate=
+RuntimeDirectory=nix-daemon
 
 [Install]
 WantedBy=multi-user.target

@@ -508,7 +508,7 @@ gid_t ChrootLinuxDerivationBuilder::sandboxGid()
 std::unique_ptr<UserLock> ChrootLinuxDerivationBuilder::getBuildUser()
 {
     return acquireUserLock(
-        settings.nixStateDir, store->getLocalSettings(), drvOptions.useUidRange(drv) ? 65536 : 1, true);
+        runtimeDirectory(), store->getLocalSettings(), drvOptions.useUidRange(drv) ? 65536 : 1, true);
 }
 
 void ChrootLinuxDerivationBuilder::prepareUser()
@@ -537,7 +537,7 @@ void ChrootLinuxDerivationBuilder::prepareUser()
            user so that if we got interrupted previously, we can kill
            any left-over cgroup first. */
         if (buildUser) {
-            auto cgroupsDir = std::filesystem::path{settings.nixStateDir} / "cgroups";
+            auto cgroupsDir = runtimeDirectory() / "cgroups";
             createDirs(cgroupsDir);
 
             auto cgroupFile = cgroupsDir / std::to_string(buildUser->getUID());

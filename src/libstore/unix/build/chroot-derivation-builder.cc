@@ -7,6 +7,11 @@ namespace nix {
 
 void ChrootDerivationBuilder::anchor() {}
 
+std::unique_ptr<Activity> ChrootDerivationBuilder::directWriteAccess()
+{
+    return nullptr;
+}
+
 void ChrootDerivationBuilder::setBuildTmpDir()
 {
     /* If sandboxing is enabled, put the actual TMPDIR underneath

@@ -411,6 +411,17 @@ public:
         return config;
     }
 
+    /**
+     * Get an ID that uniquely identifies the store. This ID should
+     * not be assumed to represent any particular information or
+     * encoding; a store may return anything suitable for identifying
+     * itself.
+     */
+    virtual std::string getID() const
+    {
+        return config.getReference().render(/*withParams=*/true);
+    }
+
 protected:
 
     struct PathInfoCacheValue

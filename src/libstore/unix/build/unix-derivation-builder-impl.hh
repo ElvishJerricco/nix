@@ -59,6 +59,13 @@ public:
 protected:
 
     /**
+     * The capability to write directly to the real store path in the
+     * file system. Should not be set for builds that do not build in
+     * the real store directory, i.e. by using chroots instead.
+     */
+    std::unique_ptr<BuildingStore::RealWriteCap> writeCap = nullptr;
+
+    /**
      * The top-level temporary directory. `tmpDir` is either equal to
      * or a child of this directory.
      */
@@ -142,6 +149,8 @@ protected:
 
 public:
 
+    std::unique_ptr<Activity> acquireResources() override;
+
     AutoCloseFD startBuild() override;
 
     BuilderExit unprepareBuild() override;
@@ -150,6 +159,13 @@ public:
 
 protected:
 
+    /**
+     * Set @ref writeCap or return an activity logging what's being
+     * waited for before this is retried. Returns nullptr on platforms
+     * that don't need @ref writeCap.
+     */
+    virtual std::unique_ptr<Activity> directWriteAccess();
+
     void deleteOutput(const std::string & outputName) override;
 
     /**
@@ -157,7 +173,7 @@ protected:
      */
     virtual std::unique_ptr<UserLock> getBuildUser()
     {
-        return acquireUserLock(settings.nixStateDir, localSettings, 1, false);
+        return acquireUserLock(runtimeDirectory(), localSettings, 1, false);
     }
 
     /**

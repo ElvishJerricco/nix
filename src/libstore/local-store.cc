@@ -1102,11 +1102,8 @@ void LocalStore::addToStore(const ValidPathInfo & info, Source & source, RepairF
 
             auto realPath = toRealPath(info.path);
 
-            /* Lock the output path.  But don't lock if we're being called
-               from a build hook (whose parent process already acquired a
-               lock on this path). */
-            if (!locksHeld.count(printStorePath(info.path)))
-                outputLock.lockPaths({realPath});
+            /* Lock the output path. */
+            outputLock.lockPaths({realPath});
 
             /* The path may have been created by another process in the meantime, so check again. */
             if (repair || !isValidPathUncached(info.path)) {

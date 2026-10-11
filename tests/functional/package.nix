@@ -83,6 +83,8 @@ mkMesonDerivation (
       ''
         cd $(readlink -e $PWD)
         echo $PWD | grep tests/functional
+        export HOME="$PWD/home-dir"
+        mkdir -p "$HOME"
       '';
 
     mesonCheckFlags = [

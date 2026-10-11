@@ -1,5 +1,7 @@
 #include "nix/store/build/derivation-building-goal.hh"
 #include "nix/store/build/derivation-env-desugar.hh"
+#include "nix/store/derivation/aterm.hh"
+#include "nix/store/derivation/resolution.hh"
 #include "nix/store/restricted-store.hh"
 #include "nix/store/daemon.hh"
 #include "nix/util/system-error.hh"
@@ -620,62 +622,59 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
             addFinalizer([slot = std::move(buildSlot)]() mutable { slot.reset(); });
     });
 
+    /* Acquire a scheduling lock, so that different builders don't try
+       to build the same things simultaneously. This is distinct from
+       the store's internal exclusive write locks, which are often
+       unneeded during the build process because the build does not
+       write to the output path directly. This lock only prevents
+       redundant work between builders. */
     auto acquireResources = [&](PathLocks & outputLocks) -> Goal::Co<bool> {
         trace("trying to build");
 
-        /**
-         * Output paths to acquire locks on, if known a priori.
-         *
-         * The locks are automatically released when the caller's `PathLocks` goes
-         * out of scope, including on exception unwinding.  If we can't acquire the lock, then
-         * continue; hopefully some other goal can start a build, and if not, the
-         * main loop will sleep a few seconds and then retry this goal.
-         */
-        std::set<std::filesystem::path> lockFiles;
-        /* FIXME: Should lock something like the drv itself so we don't build same
-           CA drv concurrently */
-        if (auto * localStore = dynamic_cast<LocalStore *>(&worker.store)) {
-            /* If we aren't a local store, we might need to use the local store as
-               a build remote, but that would cause a deadlock. */
-            /* FIXME: Make it so we can use ourselves as a build remote even if we
-               are the local store (separate locking for building vs scheduling? */
-            /* FIXME: find some way to lock for scheduling for the other stores so
-               a forking daemon with --store still won't farm out redundant builds.
-               */
-            for (auto & i : outputsAndOptPaths(*drv, worker.store)) {
-                if (i.second.second)
-                    lockFiles.insert(localStore->toRealPath(*i.second.second));
-                else {
-                    auto lockPath = localStore->toRealPath(drvPath);
-                    lockPath += "." + i.first;
-                    lockFiles.insert(std::move(lockPath));
-                }
-            }
-        }
+        /* We don't get to write directly to the store, so we can't
+           put locks there. We'll use the runtimeDirectory and lock
+           per-store using a store-provided ID. Hash to sanitize. */
+        auto storeID = OsFilename::fromPathAsserting(
+            hashString(HashAlgorithm::SHA256, worker.store.getID()).to_string(HashFormat::Nix32, false));
+        auto lockFileDir = runtimeDirectory() / storeID.path();
+        createDirs(lockFileDir);
 
-        // todo: store locks taken
-        if (!outputLocks.lockPaths(lockFiles, "", false)) {
-            Activity act(
-                *logger,
-                lvlWarn,
-                actBuildWaiting,
-                fmt("waiting for lock on %s",
-                    Magenta(concatMapStringsSep(", ", lockFiles, [](auto & p) { return "'" + p.string() + "'"; }))));
+        /* Can't just use drvPath for the lock name because equivalent
+           derivations can have different paths, e.g. when FOD inputs
+           differ but have the same output. */
+        auto lockFileName = ({
+            BasicDerivation bdrv = *drv;
+            /* When we're doing a local build as some other system's
+               remote builder using our buildDerivation, we only
+               received a BasicDerivation with the full input closure
+               as its inputs and won't necessarily have a way to
+               figure out the original inputSrcs and direct
+               inputDrvs. In order to make this case consistent with a
+               regular local build, we have to make the regular local
+               build use the full closure too. This is a no-op when we
+               are a remote builder doing buildDerivation. */
+            bdrv.inputs = inputPaths;
+
+            OsFilename::fromPathAsserting(hashString(HashAlgorithm::SHA256, unparse(unresolve(bdrv), worker.store))
+                                              .to_string(HashFormat::Nix32, false));
+        });
+        auto lockFile = lockFileDir / lockFileName.path();
+
+        if (!outputLocks.lockPaths({lockFile}, "", false)) {
+            Activity act(*logger, lvlWarn, actBuildWaiting, fmt("waiting for lock on %s", PathFmt(lockFile)));
 
             /* Wait then try locking again, repeat until success (returned
                boolean is true). */
             do {
                 co_await waitForAWhile();
-            } while (!outputLocks.lockPaths(lockFiles, "", false));
+            } while (!outputLocks.lockPaths({lockFile}, "", false));
         }
 
         /* Now check again whether the outputs are valid.  This is because
            another process may have started building in parallel.  After
-           it has finished and released the locks, we can (and should)
+           it has finished and released the lock, we can (and should)
            reuse its results.  (Strictly speaking the first check can be
-           omitted, but that would be less efficient.)  Note that since we
-           now hold the locks on the output paths, no other process can
-           build this derivation, so no further checks are necessary. */
+           omitted, but that would be less efficient.) */
         auto [allValid, validOutputs] = checkPathValidity(initialOutputs);
 
         if (buildMode != bmCheck && allValid) {
@@ -1202,19 +1201,28 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
                                 std::make_shared<DerivationBuildingGoalCallbacks>(*this, openLogFile, closeLogFile),
                                 std::move(params));
         }
+        assert(builder);
 
-        auto builderOutFd = builder->startBuild();
-        if (!builderOutFd) {
-            if (!actLock)
-                actLock = std::make_unique<Activity>(
-                    *logger,
-                    lvlWarn,
-                    actBuildWaiting,
-                    fmt("waiting for a free build user ID for '%s'", Magenta(worker.store.printStorePath(drvPath))));
+        actLock = builder->acquireResources();
+        if (actLock) {
             co_await waitForAWhile();
             continue;
         }
 
+        /* acquireResources is another chance for paths to become
+           valid because scheduling locks only locked against other
+           builders, not substitutions. */
+        auto [allValid, validOutputs] = checkPathValidity(initialOutputs);
+        if (buildMode != bmCheck && allValid) {
+            debug("skipping build of derivation '%s', someone beat us to it", worker.store.printStorePath(drvPath));
+            co_return Result{BuildResult::Success{
+                .status = BuildResult::Success::AlreadyValid,
+                .builtOutputs = validOutputs,
+            }};
+        }
+
+        auto builderOutFd = builder->startBuild();
+        assert(builderOutFd);
         builderOut = builderOutFd;
 
         break;

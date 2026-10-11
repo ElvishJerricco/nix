@@ -54,6 +54,8 @@ public:
     std::pair<std::filesystem::path, std::filesystem::path> addDependencyPrep(const StorePath & path);
 
 protected:
+    std::unique_ptr<Activity> directWriteAccess() override;
+
     void deleteOutput(const std::string & outputName) override;
 };
 

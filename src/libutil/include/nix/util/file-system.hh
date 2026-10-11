@@ -516,6 +516,14 @@ std::filesystem::path defaultTempDir();
 void checkNotWorldWritable(std::filesystem::path path);
 
 /**
+ * Return a directory suitable for runtime controls like lock
+ * files. Prefers a subdirectory of RUNTIME_DIRECTORY most if set to a
+ * non-empty value, then XDG_RUNTIME_DIR, and finally falls back to
+ * @ref getCacheHome.
+ */
+std::filesystem::path runtimeDirectory();
+
+/**
  * Interpret `exe` as a location in the ambient file system and return
  * whether it resolves to a file that is executable.
  */

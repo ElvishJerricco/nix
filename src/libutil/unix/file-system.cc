@@ -19,6 +19,7 @@
 
 #include "util-unix-config-private.hh"
 #include "unix/unix-modes.hh"
+#include "unix/xdg-dirs.hh"
 #include "../file-descriptor-private.hh"
 
 namespace nix {
@@ -135,6 +136,55 @@ void checkNotWorldWritable(std::filesystem::path path)
             break;
         path = path.parent_path();
     }
+}
+
+/*
+ * Doesn't have the same type of fallback behavior as the other XDG
+ * dir functions, so let's just keep this here for now
+ */
+static std::filesystem::path xdgRuntimeDir()
+{
+    auto xdgDir = getEnv("XDG_RUNTIME_DIR");
+    if (xdgDir) {
+        std::filesystem::path xdgDirPath{*xdgDir};
+        if (!xdgDirPath.is_absolute())
+            throw Error("XDG_RUNTIME_DIR path %s is not absolute", PathFmt(xdgDirPath));
+        return *xdgDir;
+    } else {
+        return unix::xdg::getCacheHome();
+    }
+}
+
+/*
+ * RUNTIME_DIRECTORY is a systemd variable with a list of directories.
+ */
+static std::vector<std::filesystem::path> runtimeDirectories()
+{
+    std::vector<std::filesystem::path> result;
+    if (auto dirs = getEnv("RUNTIME_DIRECTORY")) {
+        auto tokens = tokenizeString<std::vector<std::string>>(*dirs, ":");
+        for (auto & token : tokens) {
+            std::filesystem::path p{token};
+            if (!p.is_absolute())
+                throw Error("RUNTIME_DIRECTORY element %s is not absolute", PathFmt(p));
+            result.push_back(std::filesystem::path{token});
+        }
+    }
+    return result;
+}
+
+std::filesystem::path runtimeDirectory()
+{
+    auto path = []() {
+        auto runtimeDirs = runtimeDirectories();
+        if (auto p = runtimeDirs.begin(); p != runtimeDirs.end())
+            return *p;
+        else
+            return xdgRuntimeDir();
+    }() / "nix-runtime";
+    createDirs(path);
+    checkNotWorldWritable(path);
+    return path;
 }
 
 PosixStat lstat(const std::filesystem::path & path)

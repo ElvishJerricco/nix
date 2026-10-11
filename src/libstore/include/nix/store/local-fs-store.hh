@@ -141,6 +141,11 @@ public:
     }
 
     std::optional<std::string> getBuildLogExact(const StorePath & path) override;
+
+    std::string getID() const override
+    {
+        return getRealStoreDir();
+    }
 };
 
 } // namespace nix

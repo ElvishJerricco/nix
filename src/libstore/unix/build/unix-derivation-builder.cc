@@ -3,6 +3,7 @@
 #include "nix/util/file-system-at.hh"
 #include "nix/util/os-filename.hh"
 #include "nix/util/file-system.hh"
+#include "nix/store/derivations.hh"
 #include "nix/store/local-store.hh"
 #include "nix/util/processes.hh"
 #include "nix/store/builtins.hh"
@@ -225,6 +226,56 @@ void handleChildException(bool sendException)
     }
 }
 
+std::unique_ptr<Activity> UnixDerivationBuilderImpl::directWriteAccess()
+{
+    assert(buildsInRealStore());
+    if (!writeCap) {
+        /**
+         * Output paths to acquire locks on, if known a priori.
+         *
+         * If we can't acquire the lock, then continue; hopefully some
+         * other goal can start a build, and if not, the main loop
+         * will sleep a few seconds and then retry this goal.
+         */
+        std::set<StorePath> outputPaths;
+        for (auto & i : outputsAndOptPaths(drv, *store)) {
+            if (i.second.second)
+                outputPaths.insert(*i.second.second);
+            else {
+                outputPaths.insert(makeFallbackPath(i.first));
+            }
+        }
+
+        if ((writeCap = store->directWriteAccess(outputPaths, "", false))) {
+            return nullptr;
+        }
+        return std::make_unique<Activity>(
+            *logger,
+            lvlWarn,
+            actBuildWaiting,
+            fmt("waiting for lock on %s", Magenta(concatMapStringsSep(", ", outputPaths, [&](auto & p) {
+                    return "'" + store->printStorePath(p) + "'";
+                }))));
+    }
+    return nullptr;
+}
+
+std::unique_ptr<Activity> UnixDerivationBuilderImpl::acquireResources()
+{
+    if (useBuildUsers(localSettings)) {
+        if (!buildUser)
+            buildUser = getBuildUser();
+
+        if (!buildUser)
+            return std::make_unique<Activity>(
+                *logger,
+                lvlWarn,
+                actBuildWaiting,
+                fmt("waiting for a free build user ID for '%s'", Magenta(store->printStorePath(drvPath))));
+    }
+    return directWriteAccess();
+}
+
 void UnixDerivationBuilderImpl::deleteOutput(const std::string & outputName)
 {
     assert(buildsInRealStore());
@@ -236,14 +287,6 @@ void UnixDerivationBuilderImpl::deleteOutput(const std::string & outputName)
 
 AutoCloseFD UnixDerivationBuilderImpl::startBuild()
 {
-    if (useBuildUsers(localSettings)) {
-        if (!buildUser)
-            buildUser = getBuildUser();
-
-        if (!buildUser)
-            return {};
-    }
-
     /* Make sure that no other processes are executing under the
        sandbox uids. This must be done before any chownToBuilder()
        calls. */

@@ -65,11 +65,9 @@ mkMesonExecutable (finalAttrs: {
             meta.broken = !stdenv.hostPlatform.emulatorAvailable buildPackages;
           }
           (
-            lib.optionalString stdenv.hostPlatform.isWindows ''
+            ''
               export HOME="$PWD/home-dir"
               mkdir -p "$HOME"
-            ''
-            + ''
               export _NIX_TEST_UNIT_DATA=${resolvePath ./data}
               ${stdenv.hostPlatform.emulator buildPackages} ${lib.getExe finalAttrs.finalPackage}
             ''
