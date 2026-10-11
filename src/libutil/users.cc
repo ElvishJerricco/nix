@@ -13,8 +13,12 @@ namespace nix {
 std::filesystem::path getCacheDir()
 {
     auto dir = getEnvOs(OS_STR("NIX_CACHE_HOME"));
-    if (dir)
-        return *dir;
+    if (dir) {
+        std::filesystem::path dirPath{*dir};
+        if (!dirPath.is_absolute())
+            throw Error("NIX_CACHE_HOME path %s is not absolute", PathFmt(dirPath));
+        return dirPath;
+    }
 #ifndef _WIN32
     return unix::xdg::getCacheHome() / "nix";
 #else
@@ -25,8 +29,12 @@ std::filesystem::path getCacheDir()
 std::filesystem::path getConfigDir()
 {
     auto dir = getEnvOs(OS_STR("NIX_CONFIG_HOME"));
-    if (dir)
-        return *dir;
+    if (dir) {
+        std::filesystem::path dirPath{*dir};
+        if (!dirPath.is_absolute())
+            throw Error("NIX_CONFIG_HOME path %s is not absolute", PathFmt(dirPath));
+        return dirPath;
+    }
 #ifndef _WIN32
     return unix::xdg::getConfigHome() / "nix";
 #else
@@ -51,8 +59,12 @@ std::vector<std::filesystem::path> getConfigDirs()
 std::filesystem::path getDataDir()
 {
     auto dir = getEnvOs(OS_STR("NIX_DATA_HOME"));
-    if (dir)
-        return *dir;
+    if (dir) {
+        std::filesystem::path dirPath{*dir};
+        if (!dirPath.is_absolute())
+            throw Error("NIX_DATA_HOME path %s is not absolute", PathFmt(dirPath));
+        return dirPath;
+    }
 #ifndef _WIN32
     return unix::xdg::getDataHome() / "nix";
 #else
@@ -63,8 +75,12 @@ std::filesystem::path getDataDir()
 std::filesystem::path getStateDir()
 {
     auto dir = getEnvOs(OS_STR("NIX_STATE_HOME"));
-    if (dir)
-        return *dir;
+    if (dir) {
+        std::filesystem::path dirPath{*dir};
+        if (!dirPath.is_absolute())
+            throw Error("NIX_STATE_HOME path %s is not absolute", PathFmt(dirPath));
+        return dirPath;
+    }
 #ifndef _WIN32
     return unix::xdg::getStateHome() / "nix";
 #else

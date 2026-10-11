@@ -32,29 +32,33 @@ std::filesystem::path getHomeOf(uid_t userId)
 std::filesystem::path getHome()
 {
     static std::filesystem::path homeDir = []() {
-        std::optional<std::string> unownedUserHomeDir = {};
-        auto homeDir = getEnv("HOME");
+        std::optional<std::string> reason = {};
+        std::optional<std::filesystem::path> homeDir = getEnv("HOME");
+        if (homeDir && !homeDir->is_absolute()) {
+            reason = fmt("$HOME (%s) is not absolute", PathFmt(*homeDir));
+            homeDir.reset();
+        }
         if (homeDir) {
             // Only use $HOME if doesn't exist or is owned by the current user.
             try {
                 auto st = maybeStat(homeDir->c_str());
-                if (st && st->st_uid != geteuid())
-                    unownedUserHomeDir.swap(homeDir);
+                if (st && st->st_uid != geteuid()) {
+                    reason = fmt("$HOME (%s) is not owned by you", PathFmt(*homeDir));
+                    homeDir.reset();
+                }
             } catch (SysError & e) {
-                warn(
-                    "couldn't stat $HOME ('%s') for reason other than not existing, falling back to the one defined in the 'passwd' file: %s",
-                    *homeDir,
-                    e.what());
+                reason = fmt(
+                    "couldn't stat $HOME ('%s') for reason other than not existing: %s", PathFmt(*homeDir), e.what());
                 homeDir.reset();
             }
         }
         if (!homeDir) {
             homeDir = getHomeOf(geteuid());
-            if (unownedUserHomeDir.has_value() && unownedUserHomeDir != homeDir) {
+            if (reason) {
                 warn(
-                    "$HOME ('%s') is not owned by you, falling back to the one defined in the 'passwd' file ('%s')",
-                    *unownedUserHomeDir,
-                    *homeDir);
+                    "falling back to the home directory defined in the 'passwd' file ('%s'): %s",
+                    PathFmt(*homeDir),
+                    *reason);
             }
         }
         return *homeDir;
