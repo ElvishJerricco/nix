@@ -24,8 +24,7 @@ void PathLocks::unlock()
         if (CloseHandle(i.first) == -1)
             printError("error (ignored): cannot close lock file on %1%", PathFmt(i.second));
 
-        if (deletePaths)
-            deleteLockFile(i.second, i.first);
+        deleteLockFile(i.second, i.first);
 
         debug("lock released on %1%", PathFmt(i.second));
     }

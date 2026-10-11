@@ -280,7 +280,6 @@ void switchGeneration(const std::filesystem::path & profile, std::optional<Gener
 void lockProfile(PathLocks & lock, const std::filesystem::path & profile)
 {
     lock.lockPaths({profile}, fmt("waiting for lock on profile %1%", PathFmt(profile)));
-    lock.setDeletion(true);
 }
 
 std::string optimisticLockProfile(const std::filesystem::path & profile)

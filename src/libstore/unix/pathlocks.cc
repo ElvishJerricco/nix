@@ -133,8 +133,7 @@ bool PathLocks::lockPaths(const std::set<std::filesystem::path> & paths, const s
 void PathLocks::unlock()
 {
     for (auto & i : fds) {
-        if (deletePaths)
-            deleteLockFile(i.second, i.first);
+        deleteLockFile(i.second, i.first);
 
         if (close(i.first) == -1)
             printError("error (ignored): cannot close lock file on %1%", PathFmt(i.second));

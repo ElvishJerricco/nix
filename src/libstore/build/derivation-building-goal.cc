@@ -680,7 +680,6 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
 
         if (buildMode != bmCheck && allValid) {
             debug("skipping build of derivation '%s', someone beat us to it", worker.store.printStorePath(drvPath));
-            outputLocks.setDeletion(true);
             outputLocks.unlock();
             co_return true;
         }
@@ -1022,7 +1021,6 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
        lockers will see that the output paths are valid; they will
        not create new lock files with the same names as the old
        (unlinked) lock files. */
-    outputLocks.setDeletion(true);
     outputLocks.unlock();
 
     co_return BuildResult::Success{
@@ -1325,7 +1323,6 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
            lockers will see that the output paths are valid; they will
            not create new lock files with the same names as the old
            (unlinked) lock files. */
-        outputLocks.setDeletion(true);
         outputLocks.unlock();
         co_return BuildResult::Success{
             .status = BuildResult::Success::Built,

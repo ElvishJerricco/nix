@@ -550,7 +550,6 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
            floating CA derivations and hash-mismatching fixed-output
            derivations. */
         PathLocks dynamicOutputLock;
-        dynamicOutputLock.setDeletion(true);
         auto optFixedPath = output->path(*store, drv.name, outputName);
         if (!optFixedPath || store->printStorePath(*optFixedPath) != finalDestPath) {
             assert(newInfo.ca);

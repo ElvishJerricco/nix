@@ -1217,8 +1217,6 @@ void LocalStore::addToStore(const ValidPathInfo & info, Source & source, RepairF
             } else
                 // We may have a negative cache entry for this path, so get rid of it.
                 invalidatePathInfoCacheFor(info.path);
-
-            outputLock.setDeletion(true);
         }
     }
 }
@@ -1428,8 +1426,6 @@ StorePath LocalStore::addToStoreFromDump(
         } else
             // We may have a negative cache entry for this path, so get rid of it.
             invalidatePathInfoCacheFor(dstPath);
-
-        outputLock.setDeletion(true);
     }
 
     return dstPath;

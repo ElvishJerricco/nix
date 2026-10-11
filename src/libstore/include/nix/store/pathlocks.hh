@@ -28,7 +28,6 @@ class PathLocks
 private:
     typedef std::pair<Descriptor, std::filesystem::path> FDPair;
     std::list<FDPair> fds;
-    bool deletePaths;
 
 public:
     PathLocks();
@@ -36,14 +35,12 @@ public:
 
     PathLocks(PathLocks && other) noexcept
         : fds(std::exchange(other.fds, {}))
-        , deletePaths(other.deletePaths)
     {
     }
 
     PathLocks & operator=(PathLocks && other) noexcept
     {
         fds = std::exchange(other.fds, {});
-        deletePaths = other.deletePaths;
         return *this;
     }
 
@@ -52,7 +49,6 @@ public:
     bool lockPaths(const std::set<std::filesystem::path> & _paths, const std::string & waitMsg = "", bool wait = true);
     ~PathLocks();
     void unlock();
-    void setDeletion(bool deletePaths);
 };
 
 struct FdLock

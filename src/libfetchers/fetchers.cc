@@ -375,7 +375,6 @@ std::pair<ref<SourceAccessor>, Input> Input::getAccessorUnchecked(const Settings
     createDirs(lockFilePath.parent_path());
     PathLocks lock(
         {lockFilePath.string()}, fmt("waiting for another Nix process to finish fetching input '%s'...", to_string()));
-    lock.setDeletion(true);
 
     /* Synchronisation point for testing, see tests/functional/tarball.sh:
        hold the lock until the test creates this file. */

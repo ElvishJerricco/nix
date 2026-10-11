@@ -7,12 +7,10 @@
 namespace nix {
 
 PathLocks::PathLocks()
-    : deletePaths(false)
 {
 }
 
 PathLocks::PathLocks(const std::set<std::filesystem::path> & paths, const std::string & waitMsg)
-    : deletePaths(false)
 {
     lockPaths(paths, waitMsg);
 }
@@ -24,11 +22,6 @@ PathLocks::~PathLocks()
     } catch (...) {
         ignoreExceptionInDestructor();
     }
-}
-
-void PathLocks::setDeletion(bool deletePaths)
-{
-    this->deletePaths = deletePaths;
 }
 
 } // namespace nix
