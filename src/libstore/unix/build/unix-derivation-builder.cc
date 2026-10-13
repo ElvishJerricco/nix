@@ -225,6 +225,15 @@ void handleChildException(bool sendException)
     }
 }
 
+void UnixDerivationBuilderImpl::deleteOutput(const std::string & outputName)
+{
+    assert(buildsInRealStore());
+    auto scratchOutput = get(scratchOutputs, outputName);
+    assert(scratchOutput);
+    auto actualPath = store->toRealPath(*scratchOutput);
+    deletePath(actualPath);
+}
+
 AutoCloseFD UnixDerivationBuilderImpl::startBuild()
 {
     if (useBuildUsers(localSettings)) {
@@ -303,10 +312,6 @@ AutoCloseFD UnixDerivationBuilderImpl::startBuild()
         if (fixedFinalPath == scratchPath)
             continue;
 
-        /* Ensure scratch path is ours to use. */
-        // todo: delete outputs we've gained access to write
-        deletePath(store->printStorePath(scratchPath));
-
         /* Rewrite and unrewrite paths */
         {
             std::string h1{fixedFinalPath.hashPart()};
@@ -314,13 +319,18 @@ AutoCloseFD UnixDerivationBuilderImpl::startBuild()
             inputRewrites[h1] = h2;
         }
 
-        redirectedOutputs.insert_or_assign(std::move(fixedFinalPath), std::move(scratchPath));
+        redirectedOutputs.insert(std::move(outputName));
     }
 
     /* Construct the environment passed to the builder. */
     initEnv();
 
     prepareSandbox();
+
+    for (auto & [outputName, status] : initialOutputs) {
+        /* Ensure scratch path is ours to use. */
+        deleteOutput(outputName);
+    }
 
     if (buildsInRealStore() && pathExists(homeDir))
         throw Error(
@@ -961,8 +971,7 @@ void UnixDerivationBuilderImpl::cleanupBuild(bool force)
     if (force) {
         /* Delete unused redirected outputs (when doing hash rewriting). */
         for (auto & i : redirectedOutputs)
-            // todo: delete unused outputs
-            deletePath(store->toRealPath(i.second));
+            deleteOutput(i);
     }
 
     if (topTmpDir != "") {

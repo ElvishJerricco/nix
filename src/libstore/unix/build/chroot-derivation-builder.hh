@@ -52,6 +52,9 @@ public:
     void cleanupBuild(bool force) override;
 
     std::pair<std::filesystem::path, std::filesystem::path> addDependencyPrep(const StorePath & path);
+
+protected:
+    void deleteOutput(const std::string & outputName) override;
 };
 
 } // namespace nix

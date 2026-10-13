@@ -65,7 +65,7 @@ protected:
      * Hash rewriting.
      */
     StringMap inputRewrites, outputRewrites;
-    typedef std::map<StorePath, StorePath> RedirectedOutputs;
+    typedef std::set<std::string> RedirectedOutputs;
     RedirectedOutputs redirectedOutputs;
 
     /**
@@ -94,6 +94,14 @@ protected:
     {
         return store->toRealPath(p);
     }
+
+    /**
+     * Delete any file that exists where the build process writes a
+     * given output to. Used to clean that location out before
+     * starting the build and to remove uneeded output files after the
+     * build is done.
+     */
+    virtual void deleteOutput(const std::string & outputName) = 0;
 
 
 public:

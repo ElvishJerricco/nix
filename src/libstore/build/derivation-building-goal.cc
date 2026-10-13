@@ -684,19 +684,6 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
             co_return true;
         }
 
-        /* If any of the outputs already exist but are not valid, delete
-           them. */
-        if (auto * localStore = dynamic_cast<LocalFSStore *>(&worker.store)) {
-            for (auto & [_, status] : initialOutputs) {
-                if (!status.known || status.known->isValid())
-                    continue;
-                auto storePath = status.known->path;
-                debug("removing invalid path '%s'", worker.store.printStorePath(status.known->path));
-                // todo: premature output deletion
-                deletePath(localStore->toRealPath(storePath));
-            }
-        }
-
         co_return false;
     };
 

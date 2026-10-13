@@ -134,6 +134,14 @@ std::filesystem::path ChrootDerivationBuilder::realPathInHost(const StorePath & 
     return chrootRootDir / std::filesystem::path{store->printStorePath(p)}.relative_path();
 }
 
+void ChrootDerivationBuilder::deleteOutput(const std::string & outputName)
+{
+    assert(chrootScratchDir);
+    auto scratchOutput = get(scratchOutputs, outputName);
+    assert(scratchOutput);
+    deletePath(chrootRootDir / std::filesystem::path{store->printStorePath(*scratchOutput)}.relative_path());
+}
+
 void ChrootDerivationBuilder::cleanupBuild(bool force)
 {
     /* Move paths out of the chroot for easier debugging of

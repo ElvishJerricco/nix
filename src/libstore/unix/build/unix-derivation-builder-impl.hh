@@ -150,6 +150,8 @@ public:
 
 protected:
 
+    void deleteOutput(const std::string & outputName) override;
+
     /**
      * Acquire a build user lock. Return nullptr if no lock is available.
      */
