@@ -62,7 +62,7 @@ private:
 
     struct LocalBuildCapability
     {
-        LocalStore & localStore;
+        std::shared_ptr<LocalStore> localStore;
         const ExternalBuilder * externalBuilder;
     };
 

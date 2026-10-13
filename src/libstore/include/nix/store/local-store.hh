@@ -3,6 +3,7 @@
 
 #include "nix/store/sqlite.hh"
 
+#include "nix/store/building-store.hh"
 #include "nix/store/pathlocks.hh"
 #include "nix/store/store-api.hh"
 #include "nix/store/indirect-root-store.hh"
@@ -181,7 +182,7 @@ public:
 
 MakeError(PathInUse, Error);
 
-class LocalStore : public virtual IndirectRootStore, public virtual GcStore
+class LocalStore : public virtual IndirectRootStore, public virtual GcStore, public virtual BuildingStore
 {
     void anchor() override;
 
@@ -484,6 +485,13 @@ protected:
         StorePathSet & validPaths,
         RepairFlag repair,
         bool & errors);
+
+public:
+    std::filesystem::path getBuildDir() const override;
+
+    const LocalSettings & getLocalSettings() const override;
+
+    ref<Store> makeRecursiveNixStore(RestrictionContext & ctx) override;
 
 private:
 

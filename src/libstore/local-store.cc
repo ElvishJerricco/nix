@@ -1776,6 +1776,30 @@ std::optional<std::string> LocalStore::getVersion()
     return nixVersion;
 }
 
+std::filesystem::path LocalStore::getBuildDir() const
+{
+    return config->getBuildDir();
+}
+
+const LocalSettings & LocalStore::getLocalSettings() const
+{
+    return config->getLocalSettings();
+}
+
+ref<Store> LocalStore::makeRecursiveNixStore(RestrictionContext & ctx)
+{
+    return makeRestrictedStore(
+        [&] {
+            auto config = make_ref<LocalStore::Config>(*this->config);
+            config->pathInfoCacheSize = 0;
+            config->stateDir = "/no-such-path";
+            config->logDir = "/no-such-path";
+            return config;
+        }(),
+        ref<LocalStore>(std::dynamic_pointer_cast<LocalStore>(shared_from_this())),
+        ctx);
+}
+
 static RegisterStoreImplementation<LocalStore::Config> regLocalStore;
 
 } // namespace nix

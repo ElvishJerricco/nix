@@ -574,7 +574,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
     auto localBuildResult = [&]() -> std::variant<LocalBuildCapability, LocalBuildRejection> {
         bool maxJobsZero = worker.settings.maxBuildJobs.get() == 0;
 
-        auto * localStoreP = dynamic_cast<LocalStore *>(&worker.store);
+        auto localStoreP = std::dynamic_pointer_cast<LocalStore>(worker.store.shared_from_this());
         if (!localStoreP)
             return LocalBuildRejection{.maxJobsZero = maxJobsZero, .rejection = LocalBuildRejection::NoLocalStore{}};
 
@@ -588,7 +588,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
         auto * ext = settings.getLocalSettings().findExternalDerivationBuilderIfSupported(*drv);
 
         if (ext)
-            return LocalBuildCapability{*localStoreP, ext};
+            return LocalBuildCapability{localStoreP, ext};
 
         using WrongLocalStore = LocalBuildRejection::WrongLocalStore;
 
@@ -608,7 +608,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
         if (maxJobsZero || wrongStore.badPlatform || wrongStore.missingFeatures)
             return LocalBuildRejection{.maxJobsZero = maxJobsZero, .rejection = std::move(wrongStore)};
 
-        return LocalBuildCapability{*localStoreP, ext};
+        return LocalBuildCapability{localStoreP, ext};
     }();
 
     /* A local build slot, kept across retries of the loop below so that
@@ -1155,7 +1155,7 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
             };
 
             decltype(DerivationBuilderParams::defaultPathsInChroot) defaultPathsInChroot =
-                localBuildCap.localStore.config->getLocalSettings().sandboxPaths.get();
+                localBuildCap.localStore->config->getLocalSettings().sandboxPaths.get();
             DesugaredEnv desugaredEnv;
 
             /* Add the closure of store paths to the chroot. */
@@ -1205,13 +1205,13 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
                           throw UnimplementedError("external builders are not yet supported on Windows")
 #else
                           makeExternalDerivationBuilder(
-                              makeBuildingStoreFromLocalStore(localBuildCap.localStore),
+                              localBuildCap.localStore,
                               std::make_shared<DerivationBuildingGoalCallbacks>(*this, openLogFile, closeLogFile),
                               std::move(params),
                               *localBuildCap.externalBuilder)
 #endif
                           : makeDerivationBuilder(
-                                makeBuildingStoreFromLocalStore(localBuildCap.localStore),
+                                localBuildCap.localStore,
                                 std::make_shared<DerivationBuildingGoalCallbacks>(*this, openLogFile, closeLogFile),
                                 std::move(params));
         }
@@ -1281,8 +1281,8 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
            being valid. With builder-rpc-v0 the builder already submitted
            the outputs, so check those instead. */
         builtOutputs = drvOptions.getRequiredSystemFeatures(*drv).count(std::string{drvFeatureBuilderRpcV0})
-                           ? builder->checkSubmittedOutputs(localBuildCap.localStore)
-                           : builder->registerOutputs(localBuildCap.localStore);
+                           ? builder->checkSubmittedOutputs(*localBuildCap.localStore)
+                           : builder->registerOutputs(*localBuildCap.localStore);
         builder->cleanupBuild(true);
     } catch (BuilderFailureError & e) {
         builder.reset();
