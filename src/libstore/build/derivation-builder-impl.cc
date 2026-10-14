@@ -90,7 +90,7 @@ static void replaceValidPathAt(
         // although makeTempPath should be unique, we can't
         // guarantee that.
         do {
-            oldPath = makeTempPath(storePath, ".old");
+            oldPath = makeTempPath(storePath.parent_path(), ".old");
             // store paths are often directories so we can't just unlink() it
             // let's make sure the path doesn't exist before we try to use it
         } while (pathExistsAt(storeFd, oldPath));
