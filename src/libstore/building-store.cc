@@ -4,4 +4,6 @@ namespace nix {
 
 BuildingStore::~BuildingStore() = default;
 
+BuildingStore::RealWriteCap::~RealWriteCap() = default;
+
 } // namespace nix

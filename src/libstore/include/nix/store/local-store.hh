@@ -493,6 +493,9 @@ public:
 
     ref<Store> makeRecursiveNixStore(RestrictionContext & ctx) override;
 
+    std::unique_ptr<BuildingStore::RealWriteCap>
+    directWriteAccess(const StorePathSet & paths, const std::string & waitMsg = "", bool wait = true) override;
+
 private:
 
     /**

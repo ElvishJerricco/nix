@@ -35,6 +35,14 @@ struct BuildingStore : virtual StoreDirConfig, virtual RealPathStore, virtual Pa
      * Make the store that recursive-Nix daemon connections talk to.
      */
     virtual ref<Store> makeRecursiveNixStore(RestrictionContext & ctx) = 0;
+
+    struct RealWriteCap
+    {
+        virtual ~RealWriteCap();
+    };
+
+    virtual std::unique_ptr<RealWriteCap>
+    directWriteAccess(const StorePathSet & paths, const std::string & waitMsg = "", bool wait = true) = 0;
 };
 
 } // namespace nix

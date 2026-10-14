@@ -1800,6 +1800,33 @@ ref<Store> LocalStore::makeRecursiveNixStore(RestrictionContext & ctx)
         ctx);
 }
 
+struct LocalRealWriteCap : BuildingStore::RealWriteCap
+{
+    PathLocks locks;
+
+    LocalRealWriteCap(PathLocks locks)
+        : locks(std::move(locks)) {};
+
+    ~LocalRealWriteCap();
+};
+
+LocalRealWriteCap::~LocalRealWriteCap() = default;
+
+std::unique_ptr<BuildingStore::RealWriteCap>
+LocalStore::directWriteAccess(const StorePathSet & paths, const std::string & waitMsg, bool wait)
+{
+    std::set<std::filesystem::path> lockFiles;
+    for (auto p : paths) {
+        lockFiles.insert(toRealPath(p));
+    }
+    PathLocks locks;
+    if (locks.lockPaths(lockFiles, waitMsg, wait)) {
+        return std::make_unique<LocalRealWriteCap>(std::move(locks));
+    } else {
+        return nullptr;
+    }
+}
+
 static RegisterStoreImplementation<LocalStore::Config> regLocalStore;
 
 } // namespace nix
