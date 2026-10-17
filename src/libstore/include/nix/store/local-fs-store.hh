@@ -84,10 +84,23 @@ public:
     }
 };
 
+struct RealPathStore
+{
+    virtual ~RealPathStore();
+
+    virtual std::filesystem::path getRealStoreDir() const = 0;
+
+    std::filesystem::path toRealPath(const StorePath & storePath) const
+    {
+        return getRealStoreDir() / std::string(storePath.to_string());
+    }
+};
+
 struct alignas(8) /* Work around ASAN failures on i686-linux. */
     LocalFSStore : virtual Store,
                    virtual GcStore,
-                   virtual LogStore
+                   virtual LogStore,
+                   virtual RealPathStore
 {
 private:
     void anchor() override;
@@ -122,14 +135,9 @@ public:
      */
     virtual std::filesystem::path addPermRoot(const StorePath & storePath, const std::filesystem::path & gcRoot) = 0;
 
-    virtual std::filesystem::path getRealStoreDir()
+    std::filesystem::path getRealStoreDir() const override
     {
         return config.realStoreDir;
-    }
-
-    std::filesystem::path toRealPath(const StorePath & storePath)
-    {
-        return getRealStoreDir() / storePath.to_string();
     }
 
     std::optional<std::string> getBuildLogExact(const StorePath & path) override;

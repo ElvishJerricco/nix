@@ -10,6 +10,7 @@
 #include "nix/store/build/derivation-building-misc.hh"
 #include "nix/store/derivations.hh"
 #include "nix/store/derivation/structured-attrs.hh"
+#include "nix/store/local-fs-store.hh"
 #include "nix/util/processes.hh"
 #include "nix/util/json-impls.hh"
 #include "nix/store/restricted-store.hh"
@@ -287,7 +288,7 @@ struct LocalSettings;
  *   chance of making something that just has the methods we actually
  *   need from @ref LocalStore.
  */
-struct BuildingStore : StoreDirConfig
+struct BuildingStore : StoreDirConfig, virtual RealPathStore
 {
     BuildingStore(const std::string & storeDir)
         : StoreDirConfig{storeDir}
@@ -295,8 +296,6 @@ struct BuildingStore : StoreDirConfig
     }
 
     virtual ~BuildingStore();
-
-    virtual std::filesystem::path getRealStoreDir() const = 0;
 
     virtual std::filesystem::path getBuildDir() const = 0;
 
@@ -306,11 +305,6 @@ struct BuildingStore : StoreDirConfig
      * Make the store that recursive-Nix daemon connections talk to.
      */
     virtual ref<Store> makeRecursiveNixStore(RestrictionContext & ctx) = 0;
-
-    std::filesystem::path toRealPath(const StorePath & storePath) const
-    {
-        return getRealStoreDir() / std::string(storePath.to_string());
-    }
 };
 
 std::unique_ptr<BuildingStore> makeBuildingStoreFromLocalStore(LocalStore &);

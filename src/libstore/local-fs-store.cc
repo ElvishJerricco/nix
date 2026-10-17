@@ -24,6 +24,8 @@ LocalFSStoreConfig::LocalFSStoreConfig(const std::filesystem::path & rootDir, co
 {
 }
 
+RealPathStore::~RealPathStore() = default;
+
 LocalFSStore::LocalFSStore(const Config & config)
     : Store{static_cast<const Store::Config &>(*this)}
     , config{config}

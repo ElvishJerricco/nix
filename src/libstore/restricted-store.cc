@@ -64,7 +64,7 @@ public:
     {
     }
 
-    std::filesystem::path getRealStoreDir() override
+    std::filesystem::path getRealStoreDir() const override
     {
         return next->config->realStoreDir;
     }
