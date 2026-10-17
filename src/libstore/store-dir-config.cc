@@ -7,7 +7,9 @@
 
 namespace nix {
 
-StorePath StoreDirConfig::parseStorePath(std::string_view path) const
+StoreDirConfig::~StoreDirConfig() = default;
+
+StorePath StoreDirConfigImpl::parseStorePath(std::string_view path) const
 {
     if (path.empty())
         throw BadStorePath("empty path is not a valid store path");
@@ -32,7 +34,7 @@ StorePath StoreDirConfig::parseStorePath(std::string_view path) const
     return StorePath(p.filename().string());
 }
 
-StorePath StoreDirConfig::parseStorePathCanonical(std::string_view path) const
+StorePath StoreDirConfigImpl::parseStorePathCanonical(std::string_view path) const
 {
     /* Just for reporting the full string in case of an error. */
     const std::string_view original = path;
@@ -47,7 +49,7 @@ StorePath StoreDirConfig::parseStorePathCanonical(std::string_view path) const
     return StorePath(path.substr(1));
 }
 
-std::optional<StorePath> StoreDirConfig::maybeParseStorePath(std::string_view path) const
+std::optional<StorePath> StoreDirConfigImpl::maybeParseStorePath(std::string_view path) const
 {
     try {
         return parseStorePath(path);
@@ -56,17 +58,17 @@ std::optional<StorePath> StoreDirConfig::maybeParseStorePath(std::string_view pa
     }
 }
 
-bool StoreDirConfig::isStorePath(std::string_view path) const
+bool StoreDirConfigImpl::isStorePath(std::string_view path) const
 {
     return (bool) maybeParseStorePath(path);
 }
 
-std::string StoreDirConfig::printStorePath(const StorePath & path) const
+std::string StoreDirConfigImpl::printStorePath(const StorePath & path) const
 {
     return (storeDir + "/").append(path.to_string());
 }
 
-StringSet StoreDirConfig::printStorePathSet(const StorePathSet & paths) const
+StringSet StoreDirConfigImpl::printStorePathSet(const StorePathSet & paths) const
 {
     StringSet res;
     for (auto & i : paths)
@@ -83,7 +85,7 @@ also update the user-visible behavior, please update the specification
 to match.
 */
 
-StorePath StoreDirConfig::makeStorePath(std::string_view type, std::string_view hash, std::string_view name) const
+StorePath StoreDirConfigImpl::makeStorePath(std::string_view type, std::string_view hash, std::string_view name) const
 {
     /* e.g., "source:sha256:1abc...:/nix/store:foo.tar.gz" */
     auto s = std::string(type) + ":" + std::string(hash) + ":" + storeDir + ":" + std::string(name);
@@ -91,12 +93,12 @@ StorePath StoreDirConfig::makeStorePath(std::string_view type, std::string_view 
     return StorePath(h, name);
 }
 
-StorePath StoreDirConfig::makeStorePath(std::string_view type, const Hash & hash, std::string_view name) const
+StorePath StoreDirConfigImpl::makeStorePath(std::string_view type, const Hash & hash, std::string_view name) const
 {
     return makeStorePath(type, hash.to_string(HashFormat::Base16, true), name);
 }
 
-StorePath StoreDirConfig::makeOutputPath(std::string_view id, const Hash & hash, std::string_view name) const
+StorePath StoreDirConfigImpl::makeOutputPath(std::string_view id, const Hash & hash, std::string_view name) const
 {
     return makeStorePath("output:" + std::string{id}, hash, outputPathName(name, id));
 }
@@ -104,7 +106,7 @@ StorePath StoreDirConfig::makeOutputPath(std::string_view id, const Hash & hash,
 /* Stuff the references (if any) into the type.  This is a bit
    hacky, but we can't put them in, say, <s2> (per the grammar above)
    since that would be ambiguous. */
-static std::string makeType(const StoreDirConfig & store, std::string && type, const StoreReferences & references)
+static std::string makeType(const StoreDirConfigImpl & store, std::string && type, const StoreReferences & references)
 {
     for (auto & i : references.others) {
         type += ":";
@@ -115,7 +117,7 @@ static std::string makeType(const StoreDirConfig & store, std::string && type, c
     return std::move(type);
 }
 
-StorePath StoreDirConfig::makeFixedOutputPath(std::string_view name, const FixedOutputInfo & info) const
+StorePath StoreDirConfigImpl::makeFixedOutputPath(std::string_view name, const FixedOutputInfo & info) const
 {
     if (info.method == FileIngestionMethod::Git
         && !(info.hash.algo == HashAlgorithm::SHA1 || info.hash.algo == HashAlgorithm::SHA256)) {
@@ -140,7 +142,7 @@ StorePath StoreDirConfig::makeFixedOutputPath(std::string_view name, const Fixed
 }
 
 StorePath
-StoreDirConfig::makeFixedOutputPathFromCA(std::string_view name, const ContentAddressWithReferences & ca) const
+StoreDirConfigImpl::makeFixedOutputPathFromCA(std::string_view name, const ContentAddressWithReferences & ca) const
 {
     // New template
     return std::visit(
@@ -162,7 +164,7 @@ StoreDirConfig::makeFixedOutputPathFromCA(std::string_view name, const ContentAd
         ca.raw);
 }
 
-std::pair<StorePath, Hash> StoreDirConfig::computeStorePath(
+std::pair<StorePath, Hash> StoreDirConfigImpl::computeStorePath(
     std::string_view name,
     const SourcePath & path,
     ContentAddressMethod method,

@@ -126,16 +126,16 @@ StoreConfigBase::StoreConfigBase(const StoreReference::Params & params, FilePath
 
 StoreConfig::StoreConfig(const Params & params, FilePathType pathType)
     : StoreConfigBase(params, pathType)
-    , StoreDirConfig{storeDir_}
+    , StoreDirConfigImpl{storeDir_}
 {
 }
 
-bool StoreDirConfig::isInStore(std::string_view path) const
+bool StoreDirConfigImpl::isInStore(std::string_view path) const
 {
     return isInDir(path, storeDir);
 }
 
-std::pair<StorePath, CanonPath> StoreDirConfig::toStorePath(std::string_view path) const
+std::pair<StorePath, CanonPath> StoreDirConfigImpl::toStorePath(std::string_view path) const
 {
     if (!isInStore(path))
         throw Error("path '%1%' is not in the Nix store", path);
@@ -414,7 +414,7 @@ StringSet Store::Config::getDefaultSystemFeatures()
 }
 
 Store::Store(const Store::Config & config)
-    : StoreDirConfig{config}
+    : StoreDirConfigImpl{config}
     , config{config}
     , pathInfoCache(
           config.pathInfoCacheSize

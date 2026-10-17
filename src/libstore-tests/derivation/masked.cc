@@ -71,10 +71,10 @@ private:
     std::string storeDir{"/nix/store"};
 protected:
     /**
-     * `StoreDirConfig` holds the store directory *by reference*, so the string
+     * `StoreDirConfigImpl` holds the store directory *by reference*, so the string
      * has to outlive it; declared first so it is initialised first.
      */
-    StoreDirConfig store{storeDir};
+    StoreDirConfigImpl store{storeDir};
 
     /**
      * The input derivations this fixture has handed out references to.

@@ -8,7 +8,7 @@ int fuzzParseDerivationCommon(std::string_view s, std::string storeDir = "/nix/s
     nix::StringSource src{s};
 
     try {
-        StoreDirConfig config{storeDir};
+        StoreDirConfigImpl config{storeDir};
         auto drv = derivation::parse(config, std::string(s), "test");
 
         for (const auto & input : drv.inputs)

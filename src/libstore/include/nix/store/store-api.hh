@@ -236,7 +236,7 @@ public:
  * is initialized before we have our one chance (because references are
  * immutable) to initialize `StoreConfig::storeDir`.
  */
-struct StoreConfig : public StoreConfigBase, public StoreDirConfig
+struct StoreConfig : public StoreConfigBase, public StoreDirConfigImpl
 {
 private:
     void anchor() override;
@@ -393,7 +393,7 @@ struct Activity;
  * underlying resource, which could be an external process (daemon
  * server), file system state, etc.
  */
-class Store : public std::enable_shared_from_this<Store>, public StoreDirConfig
+class Store : public std::enable_shared_from_this<Store>, public StoreDirConfigImpl
 {
     /* VTable anchor to avoid weak linkage of the vtable - it breaks
        dynamic_cast across shared libraries on Darwin. */

@@ -81,7 +81,7 @@ void DarwinDerivationBuilder::setUser()
 
         /* And we want the store in there regardless of how empty pathsInChroot. We include the innermost
            path component this time, since it's typically /nix/store and we care about that. */
-        std::filesystem::path cur = store->storeDir;
+        std::filesystem::path cur = store->getStoreDir();
         while (cur != "/") {
             ancestry.insert(cur.native());
             cur = cur.parent_path();
@@ -178,7 +178,7 @@ void DarwinDerivationBuilder::setUser()
         if (!otherSandboxPathsProfile.empty()) /* Avoid a repeat of CVE-2026-110451. */
             sandboxProfile += fmt("(allow file-read* file-write* process-exec\n%s)\n", otherSandboxPathsProfile);
 
-        const auto storePrefix = store->storeDir + '/';
+        const auto storePrefix = store->getStoreDir() + '/';
         for (const auto & [bucket, filters] : bucketedStorePathProfiles) {
             assert(!filters.empty()); /* Just to be safe. */
             const auto prefix = storePrefix + bucket;

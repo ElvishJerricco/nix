@@ -288,10 +288,10 @@ struct LocalSettings;
  *   chance of making something that just has the methods we actually
  *   need from @ref LocalStore.
  */
-struct BuildingStore : StoreDirConfig, virtual RealPathStore
+struct BuildingStore : StoreDirConfigImpl, virtual RealPathStore
 {
     BuildingStore(const std::string & storeDir)
-        : StoreDirConfig{storeDir}
+        : StoreDirConfigImpl{storeDir}
     {
     }
 

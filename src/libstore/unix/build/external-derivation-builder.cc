@@ -60,7 +60,7 @@ struct ExternalDerivationBuilder : UnixDerivationBuilderImpl
         json.emplace("topTmpDir", topTmpDir.native());
         json.emplace("tmpDir", tmpDir.native());
         json.emplace("tmpDirInSandbox", tmpDirInSandbox().native());
-        json.emplace("storeDir", store->storeDir);
+        json.emplace("storeDir", store->getStoreDir());
         json.emplace("realStoreDir", store->getRealStoreDir().native());
         json.emplace("system", drv.platform);
         {

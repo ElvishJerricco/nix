@@ -157,7 +157,7 @@ class CommonProtoStorePathTest : public ::testing::Test
     std::string storeDir = "/nix/store";
 
 protected:
-    StoreDirConfig store{storeDir};
+    StoreDirConfigImpl store{storeDir};
 
     std::string makeBasename(std::size_t nameLength) const
     {

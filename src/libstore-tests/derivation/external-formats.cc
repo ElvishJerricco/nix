@@ -415,7 +415,7 @@ struct DerivationTestCase
     TEST_P(FIXTURE, from_aterm)                                                                             \
     {                                                                                                       \
         const auto & drv = GetParam().drv;                                                                  \
-        StoreDirConfig storeCfg{GetParam().storeDir};                                                       \
+        StoreDirConfigImpl storeCfg{GetParam().storeDir};                                                   \
         readTest(drv.name + ".drv", [&](auto encoded) {                                                     \
             auto got = derivation::parse(                                                                   \
                 storeCfg, std::move(encoded), drv.name, GetParam().supportWindowsStoreDir, mockXpSettings); \
@@ -428,7 +428,7 @@ struct DerivationTestCase
     TEST_P(FIXTURE, to_aterm)                                                                               \
     {                                                                                                       \
         const auto & drv = GetParam().drv;                                                                  \
-        StoreDirConfig storeCfg{GetParam().storeDir};                                                       \
+        StoreDirConfigImpl storeCfg{GetParam().storeDir};                                                   \
         writeTest(drv.name + ".drv", [&]() -> std::string {                                                 \
             return derivation::unparse(drv, storeCfg, GetParam().supportWindowsStoreDir);                   \
         });                                                                                                 \
@@ -450,7 +450,7 @@ DerivationTestCase makeWindowsStoreDirCase()
        escaped. It is what the outputs field disagreed with. Cannot be
        below, because the `outputs` field comes first, so this is the
        use that has to happen before `out` is moved. */
-    std::string outEnv = StoreDirConfig{storeDir}.printStorePath(out);
+    std::string outEnv = StoreDirConfigImpl{storeDir}.printStorePath(out);
 
     return {
         .drv{
@@ -586,7 +586,7 @@ INSTANTIATE_TEST_SUITE_P(
 struct WindowsStoreDirTest : DerivationTest
 {
     DerivationTestCase testCase = makeWindowsStoreDirCase();
-    StoreDirConfig store{testCase.storeDir};
+    StoreDirConfigImpl store{testCase.storeDir};
 };
 
 /**
@@ -619,7 +619,7 @@ TEST_F(WindowsStoreDirTest, escapeRejectedWhenUnsupported)
 TEST_F(WindowsStoreDirTest, unixUnaffected)
 {
     const std::string unixStoreDir = "/nix/store";
-    StoreDirConfig unixStore{unixStoreDir};
+    StoreDirConfigImpl unixStore{unixStoreDir};
     auto drv = makeDynDepDerivation();
 
     ASSERT_EQ(derivation::unparse(drv, unixStore, true), derivation::unparse(drv, unixStore, false));

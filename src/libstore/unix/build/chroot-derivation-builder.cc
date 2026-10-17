@@ -41,7 +41,7 @@ void ChrootDerivationBuilder::prepareSandbox()
         .useUidRange = drvOptions.useUidRange(drv),
         .isSandboxed = derivationType.isSandboxed(),
         .buildUser = buildUser.get(),
-        .storeDir = store->storeDir,
+        .storeDir = store->getStoreDir(),
         .chownToBuilder = [this](const std::filesystem::path & path) { this->chownToBuilder(path); },
     };
 
@@ -76,7 +76,7 @@ void ChrootDerivationBuilder::prepareSandbox()
 
 SingleDrvOutputs ChrootDerivationBuilder::registerOutputs(LocalStore & localStore)
 {
-    nix::chmod(chrootRootDir / std::filesystem::path(store->storeDir).relative_path(), 0755);
+    nix::chmod(chrootRootDir / std::filesystem::path(store->getStoreDir()).relative_path(), 0755);
     return DerivationBuilderImpl::registerOutputs(localStore);
 }
 

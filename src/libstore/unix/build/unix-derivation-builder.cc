@@ -389,7 +389,7 @@ PathsInChroot UnixDerivationBuilderImpl::getPathsInSandbox()
        host file system. */
     PathsInChroot pathsInChroot = defaultPathsInChroot;
 
-    if (hasPrefix(store->storeDir, tmpDirInSandbox().native())) {
+    if (hasPrefix(store->getStoreDir(), tmpDirInSandbox().native())) {
         throw Error("`sandbox-build-dir` must not contain the storeDir");
     }
     pathsInChroot[tmpDirInSandbox()] = {.source = tmpDir};
@@ -578,7 +578,7 @@ void UnixDerivationBuilderImpl::initEnv()
        shouldn't care, but this is useful for purity checking (e.g.,
        the compiler or linker might only want to accept paths to files
        in the store or in the build directory). */
-    env["NIX_STORE"] = store->storeDir;
+    env["NIX_STORE"] = store->getStoreDir();
 
     /* The maximum number of cores to utilize for parallel building. */
     env["NIX_BUILD_CORES"] = fmt(
@@ -1064,7 +1064,7 @@ std::unique_ptr<DerivationBuilder, DerivationBuilderDeleter> makeDerivationBuild
             useSandbox = type(params.drv).isSandboxed() && !params.drvOptions.noChroot;
     }
 
-    const bool isRelocatedStore = storeDirConfig.storeDir != store->getRealStoreDir();
+    const bool isRelocatedStore = storeDirConfig.getStoreDir() != store->getRealStoreDir();
 
     if (isRelocatedStore) {
 #if defined(__linux__) || defined(__FreeBSD__)

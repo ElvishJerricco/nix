@@ -22,7 +22,7 @@ using UncheckedRoots = boost::unordered_flat_map<
 inline boost::regex makeStorePathRegex(const StoreDirConfig & config)
 {
     static auto specialRegex = boost::regex(R"([.^$\\*+?()\[\]{}|])");
-    auto quotedStoreDir = boost::regex_replace(config.storeDir, specialRegex, R"(\\$&)");
+    auto quotedStoreDir = boost::regex_replace(config.getStoreDir(), specialRegex, R"(\\$&)");
     return boost::regex(quotedStoreDir + R"(/[0-9a-z]+[0-9a-zA-Z\+\-\._\?=]*)");
 }
 

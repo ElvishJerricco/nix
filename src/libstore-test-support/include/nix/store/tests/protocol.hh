@@ -22,7 +22,7 @@ class ProtoTest : public CharacterizationTest
 
 public:
     std::string storeDir = "/nix/store";
-    StoreDirConfig store{storeDir};
+    StoreDirConfigImpl store{storeDir};
 
     /**
      * Golden test for `T` JSON reading
