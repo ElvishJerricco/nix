@@ -52,8 +52,6 @@ class Store;
 
 typedef std::map<std::string, StorePath> OutputPathMap;
 
-enum CheckSigsFlag : bool { NoCheckSigs = false, CheckSigs = true };
-
 enum BuildMode : uint8_t { bmNormal, bmRepair, bmCheck };
 
 enum TrustedFlag : bool { NotTrusted = false, Trusted = true };
@@ -393,7 +391,7 @@ struct Activity;
  * underlying resource, which could be an external process (daemon
  * server), file system state, etc.
  */
-class Store : public std::enable_shared_from_this<Store>, public StoreDirConfigImpl
+class Store : public std::enable_shared_from_this<Store>, public StoreDirConfigImpl, virtual public PathInfoStore
 {
     /* VTable anchor to avoid weak linkage of the vtable - it breaks
        dynamic_cast across shared libraries on Darwin. */
@@ -486,7 +484,7 @@ public:
     /**
      * Check whether a path is valid.
      */
-    bool isValidPath(const StorePath & path);
+    bool isValidPath(const StorePath & path) override final;
 
 protected:
 
@@ -528,7 +526,7 @@ public:
      * Query information about a valid path. It is permitted to omit
      * the name part of the store path.
      */
-    ref<const ValidPathInfo> queryPathInfo(const StorePath & path);
+    ref<const ValidPathInfo> queryPathInfo(const StorePath & path) override final;
 
     /**
      * Asynchronous version of queryPathInfo().
@@ -740,27 +738,6 @@ public:
         HashAlgorithm hashAlgo = HashAlgorithm::SHA256,
         const StorePathSet & references = StorePathSet(),
         RepairFlag repair = NoRepair) = 0;
-
-    /**
-     * Add a mapping indicating that `deriver!outputName` maps to the output path
-     * `output`.
-     *
-     * This is redundant for known-input-addressed and fixed-output derivations
-     * as this information is already present in the drv file, but necessary for
-     * floating-ca derivations and their dependencies as there's no way to
-     * retrieve this information otherwise.
-     *
-     * The method that does not perform signature checks is internal only, users should
-     * explicitly set the `checkSigs` argument to `NoCheckSigs`.
-     */
-protected:
-    virtual void registerDrvOutputUnchecked(const Realisation & output) = 0;
-
-public:
-    virtual void registerDrvOutput(const Realisation & output, CheckSigsFlag checkSigs)
-    {
-        return registerDrvOutputUnchecked(output);
-    }
 
     /**
      * Write a NAR dump of a store path.

@@ -317,6 +317,8 @@ UnkeyedValidPathInfo UnkeyedValidPathInfo::fromJSON(const StoreDirConfig * store
     return res;
 }
 
+PathInfoStore::~PathInfoStore() = default;
+
 } // namespace nix
 
 namespace nlohmann {

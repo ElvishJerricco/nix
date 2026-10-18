@@ -1,18 +1,17 @@
 #pragma once
 ///@file
 
+#include "nix/store/realisation.hh"
 #include "nix/util/signature/signer.hh"
 #include "nix/store/path.hh"
 #include "nix/util/hash.hh"
 #include "nix/store/content-address.hh"
+#include "nix/store/store-dir-config.hh"
 
 #include <string>
 #include <optional>
 
 namespace nix {
-
-class Store;
-struct StoreDirConfig;
 
 /**
  * JSON format version for path info output.
@@ -235,6 +234,45 @@ static_assert(std::is_copy_constructible_v<ValidPathInfo>);
 static_assert(std::is_move_constructible_v<ValidPathInfo>);
 
 using ValidPathInfos = std::map<StorePath, ValidPathInfo>;
+
+enum CheckSigsFlag : bool { NoCheckSigs = false, CheckSigs = true };
+
+struct PathInfoStore
+{
+    virtual ~PathInfoStore();
+
+    /**
+     * Check whether a path is valid.
+     */
+    virtual bool isValidPath(const StorePath & path) = 0;
+
+    /**
+     * Query information about a valid path. It is permitted to omit
+     * the name part of the store path.
+     */
+    virtual ref<const ValidPathInfo> queryPathInfo(const StorePath & path) = 0;
+
+    /**
+     * Add a mapping indicating that `deriver!outputName` maps to the output path
+     * `output`.
+     *
+     * This is redundant for known-input-addressed and fixed-output derivations
+     * as this information is already present in the drv file, but necessary for
+     * floating-ca derivations and their dependencies as there's no way to
+     * retrieve this information otherwise.
+     *
+     * The method that does not perform signature checks is internal only, users should
+     * explicitly set the `checkSigs` argument to `NoCheckSigs`.
+     */
+protected:
+    virtual void registerDrvOutputUnchecked(const Realisation & output) = 0;
+
+public:
+    virtual void registerDrvOutput(const Realisation & output, CheckSigsFlag checkSigs)
+    {
+        return registerDrvOutputUnchecked(output);
+    }
+};
 
 } // namespace nix
 

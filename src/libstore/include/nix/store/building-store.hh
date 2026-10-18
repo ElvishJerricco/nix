@@ -23,7 +23,7 @@ struct LocalSettings;
  *   chance of making something that just has the methods we actually
  *   need from @ref LocalStore.
  */
-struct BuildingStore : virtual StoreDirConfig, virtual RealPathStore
+struct BuildingStore : virtual StoreDirConfig, virtual RealPathStore, virtual PathInfoStore
 {
     virtual ~BuildingStore();
 
