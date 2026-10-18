@@ -638,7 +638,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
                 /* Since we verified the build, it's now ultimately trusted. */
                 if (!oldInfo.ultimate) {
                     oldInfo.ultimate = true;
-                    localStore.signPathInfo(oldInfo);
+                    oldInfo.sign(localStore);
                     localStore.registerValidPaths({{oldInfo.path, oldInfo}});
                 }
             }
@@ -660,7 +660,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
 
             newInfo.deriver = drvPath;
             newInfo.ultimate = true;
-            localStore.signPathInfo(newInfo);
+            newInfo.sign(localStore);
 
             finish(newInfo.path);
 
@@ -723,7 +723,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
             },
         };
         if (experimentalFeatureSettings.isEnabled(Xp::CaDerivations) && !type(drv).isImpure()) {
-            localStore.signRealisation(thisRealisation);
+            thisRealisation.sign();
             localStore.registerDrvOutput(thisRealisation, NoCheckSigs);
         }
         builtOutputs.emplace(outputName, thisRealisation);
@@ -778,7 +778,7 @@ SingleDrvOutputs DerivationBuilderImpl::checkSubmittedOutputs(LocalStore & local
             },
         };
 
-        localStore.signRealisation(realisation);
+        realisation.sign();
         localStore.registerDrvOutput(realisation, NoCheckSigs);
         builtOutputs.emplace(outputName, realisation);
 

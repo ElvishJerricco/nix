@@ -172,8 +172,13 @@ struct ValidPathInfo : virtual UnkeyedValidPathInfo
      */
     std::string fingerprint(const StoreDirConfig & store) const;
 
-    void sign(const Store & store, const Signer & signer);
-    void sign(const Store & store, const std::vector<std::unique_ptr<Signer>> & signers);
+    void sign(const StoreDirConfig & store, const Signer & signer);
+    void sign(const StoreDirConfig & store, const std::vector<std::unique_ptr<Signer>> & signers);
+    /**
+     * Add signatures to a ValidPathInfo using the secret keys
+     * specified by the ‘secret-key-files’ option.
+     */
+    void sign(const StoreDirConfig &);
 
     /**
      * @return The `ContentAddressWithReferences` that determines the

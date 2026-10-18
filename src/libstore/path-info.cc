@@ -1,6 +1,7 @@
 #include <nlohmann/json.hpp>
 
 #include "nix/store/path-info.hh"
+#include "nix/store/globals.hh"
 #include "nix/store/store-api.hh"
 #include "nix/util/json-utils.hh"
 #include "nix/util/comparator.hh"
@@ -56,16 +57,29 @@ std::string ValidPathInfo::fingerprint(const StoreDirConfig & store) const
            + std::to_string(narSize) + ";" + concatStringsSep(",", store.printStorePathSet(references));
 }
 
-void ValidPathInfo::sign(const Store & store, const Signer & signer)
+void ValidPathInfo::sign(const StoreDirConfig & store, const Signer & signer)
 {
     sigs.insert(signer.signDetached(fingerprint(store)));
 }
 
-void ValidPathInfo::sign(const Store & store, const std::vector<std::unique_ptr<Signer>> & signers)
+void ValidPathInfo::sign(const StoreDirConfig & store, const std::vector<std::unique_ptr<Signer>> & signers)
 {
     auto fingerprint = this->fingerprint(store);
     for (auto & signer : signers) {
         sigs.insert(signer->signDetached(fingerprint));
+    }
+}
+
+void ValidPathInfo::sign(const StoreDirConfig & store)
+{
+    // FIXME: keep secret keys in memory.
+
+    auto secretKeyFiles = settings.secretKeyFiles;
+
+    for (auto & secretKeyFile : secretKeyFiles.get()) {
+        SecretKey secretKey(readFile(secretKeyFile));
+        LocalSigner signer(std::move(secretKey));
+        sign(store, signer);
     }
 }
 

@@ -891,14 +891,6 @@ public:
         unsupported("addSignatures");
     }
 
-    /**
-     * Add signatures to a ValidPathInfo or Realisation using the secret keys
-     * specified by the ‘secret-key-files’ option.
-     */
-    void signPathInfo(ValidPathInfo & info);
-
-    void signRealisation(Realisation &);
-
     /* Utility functions. */
 
     /**

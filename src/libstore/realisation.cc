@@ -1,4 +1,5 @@
 #include "nix/store/realisation.hh"
+#include "nix/store/globals.hh"
 #include "nix/store/store-api.hh"
 #include "nix/util/signature/local-keys.hh"
 #include "nix/util/json-utils.hh"
@@ -69,6 +70,19 @@ size_t UnkeyedRealisation::checkSignatures(const DrvOutput & key, const PublicKe
         if (checkSignature(key, publicKeys, sig))
             good++;
     return good;
+}
+
+void Realisation::sign()
+{
+    // FIXME: keep secret keys in memory.
+
+    auto secretKeyFiles = settings.secretKeyFiles;
+
+    for (auto & secretKeyFile : secretKeyFiles.get()) {
+        SecretKey secretKey(readFile(secretKeyFile));
+        LocalSigner signer(std::move(secretKey));
+        sign(id, signer);
+    }
 }
 
 const StorePath & RealisedPath::path() const &

@@ -105,6 +105,13 @@ struct Realisation : UnkeyedRealisation
 
     bool operator==(const Realisation &) const = default;
     auto operator<=>(const Realisation &) const = default;
+
+    using UnkeyedRealisation::sign;
+    /**
+     * Add signatures to a Realisation using the secret keys specified
+     * by the ‘secret-key-files’ option.
+     */
+    void sign();
 };
 
 /**
