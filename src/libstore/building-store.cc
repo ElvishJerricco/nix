@@ -6,4 +6,6 @@ BuildingStore::~BuildingStore() = default;
 
 BuildingStore::RealWriteCap::~RealWriteCap() = default;
 
+BuildingStore::ScratchDir::~ScratchDir() = default;
+
 } // namespace nix

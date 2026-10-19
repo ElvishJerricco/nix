@@ -496,6 +496,8 @@ public:
     std::unique_ptr<BuildingStore::RealWriteCap>
     directWriteAccess(const StorePathSet & paths, const std::string & waitMsg = "", bool wait = true) override;
 
+    std::unique_ptr<ScratchDir> scratchStoreDir() override;
+
 private:
 
     /**

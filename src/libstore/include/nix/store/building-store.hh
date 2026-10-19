@@ -43,6 +43,24 @@ struct BuildingStore : virtual StoreDirConfig, virtual RealPathStore, virtual Pa
 
     virtual std::unique_ptr<RealWriteCap>
     directWriteAccess(const StorePathSet & paths, const std::string & waitMsg = "", bool wait = true) = 0;
+
+    /**
+     * A store-friendly directory to write files to.
+     */
+    struct ScratchDir
+    {
+        virtual ~ScratchDir();
+
+        /**
+         * A file descriptor referring to the directory.
+         */
+        virtual const AutoCloseFD & fd() const = 0;
+    };
+
+    /**
+     * Create a store-friendly @ref ScratchDir.
+     */
+    virtual std::unique_ptr<ScratchDir> scratchStoreDir() = 0;
 };
 
 } // namespace nix

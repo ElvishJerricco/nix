@@ -1449,6 +1449,10 @@ std::pair<std::filesystem::path, AutoCloseFD> LocalStore::createTempDirInStore()
             continue;
         }
         tmpDirFd = std::move(tmpDirFdOrError).value();
+#if defined(__FreeBSD__) || defined(__APPLE__)
+        if (::fchown(tmpDirFd.get(), -1, getegid()))
+            throw SysError("changing ownershipt of %s", PathFmt(descriptorToPath(tmpDirFd.get())));
+#endif
         lockedByUs = lockFile(tmpDirFd.get(), ltWrite, true);
     } while (!pathExists(tmpDirFn) || !lockedByUs);
     return {tmpDirFn, std::move(tmpDirFd)};
@@ -1825,6 +1829,35 @@ LocalStore::directWriteAccess(const StorePathSet & paths, const std::string & wa
     } else {
         return nullptr;
     }
+}
+
+struct LocalScratchDir : BuildingStore::ScratchDir
+{
+    AutoCloseFD fd_;
+    AutoDelete del;
+    std::filesystem::path path_;
+
+    LocalScratchDir(AutoCloseFD fd, AutoDelete del, std::filesystem::path path)
+        : fd_(std::move(fd))
+        , del(std::move(del))
+        , path_(std::move(path)) {};
+
+    ~LocalScratchDir();
+
+    const AutoCloseFD & fd() const override
+    {
+        return fd_;
+    };
+};
+
+LocalScratchDir::~LocalScratchDir() = default;
+
+std::unique_ptr<BuildingStore::ScratchDir> LocalStore::scratchStoreDir()
+{
+    auto [path, fd] = createTempDirInStore();
+    AutoDelete del(path);
+
+    return std::make_unique<LocalScratchDir>(std::move(fd), std::move(del), std::move(path));
 }
 
 static RegisterStoreImplementation<LocalStore::Config> regLocalStore;
