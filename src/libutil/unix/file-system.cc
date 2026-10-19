@@ -11,6 +11,7 @@
 #include "nix/util/file-system.hh"
 #include "nix/util/file-system-at.hh"
 #include "nix/util/environment-variables.hh"
+#include "nix/util/finally.hh"
 #include "nix/util/signals.hh"
 #include "nix/util/util.hh"
 #include "nix/util/system-error.hh"
@@ -56,6 +57,11 @@ openNewFileForWrite(const std::filesystem::path & path, mode_t mode, OpenNewFile
 
 std::filesystem::path descriptorToPath(Descriptor fd)
 {
+    // This function is used a lot when constructing SysError, so
+    // errno should not be altered.
+    int savedErrno = errno;
+    Finally restore_errno = [savedErrno]() { errno = savedErrno; };
+
     if (fd == STDIN_FILENO)
         return "<stdin>";
     if (fd == STDOUT_FILENO)

@@ -189,10 +189,6 @@ std::filesystem::path readLink(const std::filesystem::path & path);
  * TOCTOU issues. We don't mind if error messages point to out of date
  * paths (that is a rather trivial TOCTOU --- the error message is best
  * effort) but for anything else we do.
- *
- * @note this function will clobber `errno` (Unix) / "last error"
- * (Windows), so care must be used to get those error codes, then call
- * this, then build a `SysError` / `WinError` with the saved error code.
  */
 std::filesystem::path descriptorToPath(Descriptor fd);
 
