@@ -34,10 +34,55 @@ gid_t ChrootDerivationBuilder::sandboxGid()
 
 void ChrootDerivationBuilder::prepareSandbox()
 {
+    chrootScratchDir = store->scratchStoreDir();
+    assert(chrootScratchDir);
+    /* TODO: We should really do all the chroot setup by FD, but we
+       would need greater coordination with the ScratchDir on linux
+       due to namespaces (what about other platforms? can an FD be
+       used to set up the freebsd sandbox without F_GETPATH?). You can
+       neither bind out of nor mount into a namespace other than your
+       current one, which means you can't use the FD acquired in the
+       original unprivileged context for the self-bind-mount of the
+       dir in the child namespace. We essentially need a
+       ScratchDir::open_tree operation to fix this, but that won't
+       help on kernels that don't support open_tree.
+
+       (Note: Implementation details in case anyone wants to implement
+       that: open_tree doesn't fix things on its own because you still
+       have to call it from the mount namespace that the FD comes
+       from. The ScratchDir implementation can be responsible for
+       figuring that out, and it might be in one of two
+       circumstances. 1) It might have opened the FD in a namespace
+       where it does have prvileges, like a child namespace, in which
+       case it can simply reenter that namespace and call open_tree on
+       the FD. 2) It might have opened the FD in its original
+       namespace where it does not have privileges (e.g. because
+       that's the easiest way to ensure descriptorToPath will help to
+       make good error messages for the FD). In this case, it's not
+       possible to open_tree the FD, so you have to find a way to
+       convert the FD into one from a namespace where you have
+       privileges. AFAICT, the *only* generic way to do that is to
+       call fchdir on the FD, unshare new user and mount namespaces,
+       and open_tree the CWD, which works because creating a new mount
+       namespace will set the CWD to the same place as the old CWD but
+       in the new mount namespace as long as the old CWD was in the
+       old mount namespace. There are alternatives but they have more
+       issues: unshare new namespaces and then readlink(/proc/self/FD)
+       to reopen the FD in the new namespace is TOCTOU;
+       name_to_handle_at doesn't work on some file systems like
+       overlayfs.) */
+
+    /* The simplest workaround is to just find the FD's path, use
+       paths like we did before the introduction of ScratchDir, check
+       that it's consistent in our namespace, and make sure the path's
+       ancestors can't be affected by other users. */
+    auto fdPath = descriptorToPathThrowing(chrootScratchDir->fd().get());
+    if (buildUser)
+        checkNotWorldWritable(fdPath);
+
     // Set up chroot parameters
     BuildChrootParams params{
-        // todo: chroot dir path
-        .chrootParentDir = store->toRealPath(drvPath) + ".chroot",
+        .chrootParentDir = fdPath,
         .useUidRange = drvOptions.useUidRange(drv),
         .isSandboxed = derivationType.isSandboxed(),
         .buildUser = buildUser.get(),
@@ -46,9 +91,7 @@ void ChrootDerivationBuilder::prepareSandbox()
     };
 
     // Create the chroot
-    auto [rootDir, cleanup] = setupBuildChroot(params);
-    chrootRootDir = std::move(rootDir);
-    autoDelChroot.emplace(std::move(cleanup));
+    chrootRootDir = setupBuildChroot(params);
 
     // Start with the default sandbox paths
     pathsInChroot = getPathsInSandbox();
@@ -93,8 +136,6 @@ std::filesystem::path ChrootDerivationBuilder::realPathInHost(const StorePath & 
 
 void ChrootDerivationBuilder::cleanupBuild(bool force)
 {
-    UnixDerivationBuilderImpl::cleanupBuild(force);
-
     /* Move paths out of the chroot for easier debugging of
        build failures. */
     if (!force && buildMode == bmNormal)
@@ -110,7 +151,9 @@ void ChrootDerivationBuilder::cleanupBuild(bool force)
                 std::filesystem::rename(chrootPath, p);
         }
 
-    autoDelChroot.reset(); /* this runs the destructor */
+    chrootScratchDir.reset(); /* this runs the destructor */
+
+    UnixDerivationBuilderImpl::cleanupBuild(force);
 }
 
 std::pair<std::filesystem::path, std::filesystem::path>

@@ -1,4 +1,5 @@
 #include "chroot.hh"
+#include "nix/util/file-system-at.hh"
 #include "nix/util/file-system.hh"
 /* note: This is only used for the setting name in the error message. We should
    not regress on this functionality being global-settings free */
@@ -6,24 +7,21 @@
 #include "nix/util/logging.hh"
 #include "nix/util/error.hh"
 #include "nix/store/user-lock.hh"
+#include <fcntl.h>
 
 namespace nix {
 
-std::pair<std::filesystem::path, AutoDelete> setupBuildChroot(const BuildChrootParams & params)
+std::filesystem::path setupBuildChroot(const BuildChrootParams & params)
 {
     /* Create a temporary directory in which we set up the chroot
        environment using bind-mounts.  We put it in the Nix store
        so that the build outputs can be moved efficiently from the
        chroot to their final location. */
     auto & chrootParentDir = params.chrootParentDir;
-    deletePath(chrootParentDir);
-
-    /* Clean up the chroot directory automatically. */
-    AutoDelete autoDelChroot{chrootParentDir};
 
     printMsg(lvlChatty, "setting up chroot environment in %1%", PathFmt(chrootParentDir));
 
-    createDir(chrootParentDir, 0700);
+    assert((fstatat(AT_FDCWD, chrootParentDir).st_mode & 07777) == 0700);
 
     std::filesystem::path chrootRootDir = chrootParentDir / "root";
 
@@ -72,7 +70,7 @@ std::pair<std::filesystem::path, AutoDelete> setupBuildChroot(const BuildChrootP
     if (params.buildUser)
         chown(chrootStoreDir, 0, params.buildUser->getGID());
 
-    return {std::move(chrootRootDir), std::move(autoDelChroot)};
+    return chrootRootDir;
 }
 
 } // namespace nix

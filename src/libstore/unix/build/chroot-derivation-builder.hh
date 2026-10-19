@@ -26,7 +26,7 @@ public:
     /**
      * RAII cleanup for the chroot directory.
      */
-    std::optional<AutoDelete> autoDelChroot;
+    std::unique_ptr<BuildingStore::ScratchDir> chrootScratchDir = nullptr;
 
     PathsInChroot pathsInChroot;
 

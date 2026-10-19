@@ -8,7 +8,6 @@
 
 namespace nix {
 
-class AutoDelete;
 struct UserLock;
 
 /**
@@ -38,13 +37,13 @@ struct BuildChrootParams
 /**
  * Set up a chroot build environment.
  *
- * Creates the chroot directory structure and sets up necessary directories
- * (/tmp, /etc, store directory). Returns the chroot root path and an AutoDelete
- * that will clean up the chroot directory when destroyed.
+ * Creates the chroot directory structure and sets up necessary
+ * directories (/tmp, /etc, store directory). Returns the chroot root
+ * path.
  *
  * @param params Parameters for chroot setup
  * @return Pair of (chroot root path, cleanup object)
  */
-std::pair<std::filesystem::path, AutoDelete> setupBuildChroot(const BuildChrootParams & params);
+std::filesystem::path setupBuildChroot(const BuildChrootParams & params);
 
 } // namespace nix
