@@ -43,6 +43,8 @@ public:
 
     void prepareSandbox() override;
 
+    SingleDrvOutputs registerOutputs(LocalStore & localStore) override;
+
     Strings getPreBuildHookArgs() override;
 
     std::filesystem::path realPathInHost(const StorePath & p) override;

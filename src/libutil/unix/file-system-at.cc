@@ -560,4 +560,119 @@ void deletePathAt(Descriptor dirfd, const std::filesystem::path & path)
     deletePathAt(dirfd, path, dummy);
 }
 
+static std::pair<AutoCloseFD, OsFilename> safeParentDirectory(Descriptor dirFd, const std::filesystem::path & path)
+{
+    assert(path != path.parent_path());
+    auto parent = path.parent_path();
+    auto child = OsFilename::fromPathAsserting(path.filename());
+
+    AutoCloseFD parentFd;
+    if (!parent.empty())
+        parentFd = valueOr(
+            openDirectoryAt(dirFd, parent),
+            NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening directory %s", PathFmt(descriptorToPath(dirFd) / parent)));
+    else
+        parentFd = valueOr(
+            openDirectoryAt(dirFd, "."),
+            NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening directory %s", PathFmt(descriptorToPath(dirFd))));
+
+    PosixStat st = fstat(parentFd.get());
+    if (st.st_uid != geteuid())
+        throw Error(
+            "invalid ownership on parent %s of %s: %d",
+            PathFmt(descriptorToPath(parentFd.get())),
+            PathFmt(child.path()),
+            st.st_uid);
+    if (st.st_gid != getegid())
+        throw Error(
+            "invalid group on parent %s of %s: %d",
+            PathFmt(descriptorToPath(parentFd.get())),
+            PathFmt(child.path()),
+            st.st_gid);
+    if (st.st_mode & (S_IWGRP | S_IWOTH))
+        throw Error(
+            "invalid permissions on parent %s of %s: %o",
+            PathFmt(descriptorToPath(parentFd.get())),
+            PathFmt(child.path()),
+            st.st_mode);
+
+    return {std::move(parentFd), child};
+}
+
+void movePathAt(
+    Descriptor srcFd, const std::filesystem::path & src, Descriptor dstFd, const std::filesystem::path & dst)
+{
+    /* First just try a rename. There is no safe path ownership
+       concern in this case because the rename is atomic. */
+    if (!::renameat(srcFd, src.c_str(), dstFd, dst.c_str()))
+        return;
+
+    /* EACCES means we just need to change the mode, so continue */
+    if (errno != EACCES)
+        throw SysError(
+            "renaming %1% to %2%", PathFmt(descriptorToPath(srcFd) / src), PathFmt(descriptorToPath(dstFd) / dst));
+
+    auto [parentFd, child] = safeParentDirectory(srcFd, src);
+    const PosixStat st = fstatat(parentFd.get(), child.path());
+    if (!::geteuid() || !S_ISDIR(st.st_mode) || (st.st_mode & S_IWUSR))
+        /* we got EACCES but the thing we'd fix doesn't appear to be
+           the problem */
+        throw SysError(
+            EACCES,
+            "renaming %1% to %2%",
+            PathFmt(descriptorToPath(srcFd) / src),
+            PathFmt(descriptorToPath(dstFd) / dst));
+
+    struct ModeGuard
+    {
+        AutoCloseFD fd;
+        struct stat st;
+        ModeGuard(ModeGuard &&) = default;
+        ModeGuard(AutoCloseFD fd, struct stat st)
+            : fd(std::move(fd))
+            , st(st) {};
+
+        ~ModeGuard()
+        {
+            try {
+                reset();
+            } catch (...) {
+                ignoreExceptionInDestructor();
+            }
+        };
+
+        void reset()
+        {
+            if (fd && ::fchmod(fd.get(), st.st_mode)) {
+                fd.close();
+                throw SysError("setting permissions on %s", PathFmt(descriptorToPath(fd.get())));
+            }
+            fd.close();
+        };
+    };
+
+    /* We only need to open a file descriptor because we need to
+       change the mode back after making it writable and won't be
+       sure which path it will be at (plus the destination is not
+       necessarily safely owned). But if we don't have read
+       permission, we can't open the file. Since we only need the
+       FD because we're changing the mode anyway, we can just add
+       the readable bit too. That way we don't need anything like
+       O_PATH and the portability issues that come with it. */
+    if (::fchmodat(parentFd.get(), child.c_str(), st.st_mode | S_IRUSR | S_IWUSR, AT_SYMLINK_NOFOLLOW))
+        throw SysError("getting status of %s", PathFmt(descriptorToPath(parentFd.get()) / child.path()));
+    auto fd = ::openat(parentFd.get(), child.c_str(), O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
+    if (!fd)
+        throw SysError("opening %s", PathFmt(descriptorToPath(srcFd) / src));
+    ModeGuard modeGuard(std::move(fd), st);
+
+    if (::renameat(parentFd.get(), child.c_str(), dstFd, dst.c_str()))
+        throw SysError(
+            "renaming %1% to %2%",
+            PathFmt(descriptorToPath(parentFd.get()) / child.path()),
+            PathFmt(descriptorToPath(dstFd) / dst));
+
+    modeGuard.reset();
+}
+
 } // namespace nix

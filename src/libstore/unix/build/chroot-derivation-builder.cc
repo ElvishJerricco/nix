@@ -1,4 +1,5 @@
 #include "chroot-derivation-builder.hh"
+#include "nix/util/file-system.hh"
 
 #include "nix/util/logging.hh"
 
@@ -70,6 +71,12 @@ void ChrootDerivationBuilder::prepareSandbox()
         if (i.second.second)
             pathsInChroot.erase(store->printStorePath(*i.second.second));
     }
+}
+
+SingleDrvOutputs ChrootDerivationBuilder::registerOutputs(LocalStore & localStore)
+{
+    nix::chmod(chrootRootDir / std::filesystem::path(store->storeDir).relative_path(), 0755);
+    return DerivationBuilderImpl::registerOutputs(localStore);
 }
 
 Strings ChrootDerivationBuilder::getPreBuildHookArgs()
