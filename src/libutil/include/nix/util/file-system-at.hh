@@ -223,6 +223,14 @@ Result<AutoCloseFD, NativeError> openFileEnsureBeneathNoSymlinks(
 #endif
     std::function<void(AutoCloseFD dirFd, OsCanonPath relPath)> dirFdCallback = nullptr);
 
+/**
+ * Delete a path; i.e., in the case of a directory, it is deleted
+ * recursively. It's not an error if the path does not exist. The
+ * second variant returns the number of bytes and blocks freed.
+ */
+void deletePathAt(Descriptor dirfd, const std::filesystem::path & path);
+void deletePathAt(Descriptor dirfd, const std::filesystem::path & path, uint64_t & bytesFreed);
+
 #ifdef __linux__
 namespace linux {
 

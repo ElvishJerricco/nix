@@ -8,11 +8,6 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#ifdef __linux__
-#  include <linux/capability.h>
-#  include <sys/syscall.h>
-#endif
-
 #include "nix/util/file-system.hh"
 #include "nix/util/file-system-at.hh"
 #include "nix/util/environment-variables.hh"
@@ -156,143 +151,6 @@ void setWriteTime(
 #endif
 }
 
-static void _deletePath(
-    Descriptor parentfd,
-    const OsFilename & name,
-    uint64_t & bytesFreed,
-    std::exception_ptr & ex,
-    bool forceDontChmod,
-    const PosixStat & parentSt)
-{
-    checkInterrupt();
-
-    auto st_ = maybeFstatat(parentfd, name.path());
-    if (!st_)
-        return;
-    auto & st = *st_;
-
-    if (!S_ISDIR(st.st_mode)) {
-        /* We are about to delete a file. Will it likely free space? */
-
-        switch (st.st_nlink) {
-        /* Yes: last link. */
-        case 1:
-            bytesFreed += st.st_size;
-            break;
-        /* Maybe: yes, if 'auto-optimise-store' or manual optimisation
-           was performed. Instead of checking for real let's assume
-           it's an optimised file and space will be freed.
-
-           In worst case we will double count on freed space for files
-           with exactly two hardlinks for unoptimised packages.
-         */
-        case 2:
-            bytesFreed += st.st_size;
-            break;
-        /* No: 3+ links. */
-        default:
-            break;
-        }
-    }
-
-    if (S_ISDIR(st.st_mode)) {
-        const auto PERM_MASK = S_IRUSR | S_IWUSR | S_IXUSR;
-        const bool needsPermissionChange = !forceDontChmod && ((st.st_mode & PERM_MASK) != PERM_MASK);
-        /* Make the directory accessible, but only if we really need to. */
-        if (needsPermissionChange)
-            try {
-                unix::fchmodatTryNoFollow(parentfd, OsCanonPath{name}, st.st_mode | PERM_MASK);
-            } catch (SysError & e) {
-                e.addTrace(
-                    {},
-                    "while making directory %1% accessible for deletion",
-                    PathFmt(descriptorToPath(parentfd) / name.path()));
-                if (e.errNo == EOPNOTSUPP)
-                    e.addTrace(
-                        {},
-                        "%1% is now a symlink, expected directory",
-                        PathFmt(descriptorToPath(parentfd) / name.path()));
-                throw;
-            }
-
-        int fd = openat(parentfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd == -1)
-            throw SysError("opening directory %1%", PathFmt(descriptorToPath(parentfd) / name.path()));
-        AutoCloseDir dir(fdopendir(fd));
-        if (!dir)
-            throw SysError("opening directory %1%", PathFmt(descriptorToPath(parentfd) / name.path()));
-
-        struct dirent * dirent;
-        while (errno = 0, dirent = readdir(dir.get())) { /* sic */
-            checkInterrupt();
-            std::string childName = dirent->d_name;
-            if (childName == "." || childName == ".." || st.st_dev != parentSt.st_dev)
-                continue;
-            _deletePath(dirfd(dir.get()), OsFilename::fromPathAsserting(childName), bytesFreed, ex, forceDontChmod, st);
-        }
-        if (errno)
-            throw SysError("reading directory %1%", PathFmt(descriptorToPath(parentfd) / name.path()));
-    }
-
-    int flags = S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0;
-    if (unlinkat(parentfd, name.c_str(), flags) == -1) {
-        if (errno == ENOENT)
-            return;
-        try {
-            throw SysError("cannot unlink %1%", PathFmt(descriptorToPath(parentfd) / name.path()));
-        } catch (...) {
-            if (!ex)
-                ex = std::current_exception();
-            else
-                ignoreExceptionExceptInterrupt();
-        }
-    }
-}
-
-static void _deletePath(const std::filesystem::path & path, uint64_t & bytesFreed)
-{
-    assert(path.is_absolute());
-    auto parentDirPath = path.parent_path();
-    assert(parentDirPath != path);
-
-    /* It's ok to follow symlinks in the parent since we only need to
-       ensure that there's no TOCTOU when traversing inside the path. */
-    auto dirfdOrError = openDirectory(parentDirPath, FinalSymlink::Follow);
-    if (!dirfdOrError) {
-        if (dirfdOrError.error() == ENOENT)
-            return;
-        throw SysError(dirfdOrError.error(), "opening directory %s", PathFmt(parentDirPath));
-    }
-    auto dirfd = std::move(dirfdOrError).value();
-
-    std::exception_ptr ex;
-
-    /* Whether directories don't need to be made writable/readable/traversable
-       for them to be emptied. */
-    bool forceDontChmod = false;
-
-#ifdef __APPLE__
-    /* Root can traverse and recursively remove unreadable, non-executable and
-       non-writable directories on Darwin. App Management can deny changing a
-       launched app bundle's mode even when deleting the bundle is allowed. */
-    if (::geteuid() == 0)
-        forceDontChmod = true;
-#elif defined(__linux__)
-    /* UID 0 alone does not guarantee permission to bypass directory modes.
-       Query the calling thread, and keep chmod if the query fails. */
-    __user_cap_header_struct header{.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
-    __user_cap_data_struct caps[_LINUX_CAPABILITY_U32S_3]{};
-    if (::syscall(SYS_capget, &header, caps) == 0)
-        forceDontChmod = caps[CAP_TO_INDEX(CAP_DAC_OVERRIDE)].effective & CAP_TO_MASK(CAP_DAC_OVERRIDE);
-#endif
-
-    auto st = nix::fstat(dirfd.get());
-    _deletePath(dirfd.get(), OsFilename::fromPathAsserting(path.filename()), bytesFreed, ex, forceDontChmod, st);
-
-    if (ex)
-        std::rethrow_exception(ex);
-}
-
 void deletePath(const std::filesystem::path & path)
 {
     uint64_t dummy;
@@ -301,8 +159,8 @@ void deletePath(const std::filesystem::path & path)
 
 void deletePath(const std::filesystem::path & path, uint64_t & bytesFreed)
 {
-    bytesFreed = 0;
-    _deletePath(path, bytesFreed);
+    assert(path.is_absolute());
+    deletePathAt(AT_FDCWD, path, bytesFreed);
 }
 
 void chown(const std::filesystem::path & path, uid_t owner, gid_t group)
