@@ -23,7 +23,8 @@ std::filesystem::path setupBuildChroot(const BuildChrootParams & params)
 
     assert((fstatat(AT_FDCWD, chrootParentDir).st_mode & 07777) == 0700);
 
-    std::filesystem::path chrootRootDir = chrootParentDir / "root";
+    std::filesystem::path chrootChildDir = "root";
+    std::filesystem::path chrootRootDir = chrootParentDir / chrootChildDir;
 
     createDir(chrootRootDir, params.buildUser && params.buildUser->getUIDCount() != 1 ? 0755 : 0750);
 
@@ -70,7 +71,7 @@ std::filesystem::path setupBuildChroot(const BuildChrootParams & params)
     if (params.buildUser)
         chown(chrootStoreDir, 0, params.buildUser->getGID());
 
-    return chrootRootDir;
+    return chrootChildDir;
 }
 
 } // namespace nix

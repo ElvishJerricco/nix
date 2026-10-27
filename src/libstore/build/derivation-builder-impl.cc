@@ -10,12 +10,17 @@
 #include "nix/util/file-system-at.hh"
 #include "nix/util/file-system.hh"
 #include "nix/util/git.hh"
+#include "nix/util/os-canon-path.hh"
 #include "nix/util/processes.hh"
+#include "nix/util/repair-flag.hh"
+#include "nix/util/serialise.hh"
 #include "nix/util/source-accessor.hh"
 #include "nix/util/topo-sort.hh"
 #include "nix/util/logging.hh"
 
 #include <fcntl.h>
+#include <exception>
+#include <optional>
 
 namespace nix {
 
@@ -73,20 +78,8 @@ static void handleDiffHook(
     }
 }
 
-static void replaceValidPath(const std::filesystem::path & storePath, const std::filesystem::path & tmpPath)
+SingleDrvOutputs DerivationBuilderImpl::registerOutputs()
 {
-    replaceValidPathAt(AT_FDCWD, storePath, AT_FDCWD, tmpPath);
-}
-
-SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
-{
-    std::map<std::string, ValidPathInfo> infos;
-
-    /* Set of inodes seen during calls to canonicalisePathMetaData()
-       for this build's outputs.  This needs to be shared between
-       outputs to allow hard links between outputs. */
-    InodesSeen inodesSeen;
-
     /* The paths that can be referenced are the input closures, the
        output paths, and any paths that have been built via recursive
        Nix calls. */
@@ -98,571 +91,551 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
     for (auto & [p, _] : state_.lock()->addedPaths)
         referenceablePaths.insert(p);
 
-    /* Check whether the output paths were created, and make all
-       output paths read-only.  Then get the references of each output (that we
-       might need to register), so we can topologically sort them. For the ones
-       that are most definitely already installed, we just store their final
-       name so we can also use it in rewrites. */
-    StringSet outputsToSort;
-
-    struct AlreadyRegistered
-    {
-        StorePath path;
-    };
-
-    struct PerhapsNeedToRegister
-    {
-        StorePathSet refs;
-        /**
-         * References to other outputs. Built by looking up in
-         * `scratchOutputsInverse`.
-         */
-        StringSet otherOutputs;
-    };
-
     /* inverse map of scratchOutputs for efficient lookup */
     std::map<StorePath, std::string> scratchOutputsInverse;
     for (auto & [outputName, path] : scratchOutputs)
         scratchOutputsInverse.insert_or_assign(path, outputName);
 
-    std::map<std::string, std::variant<AlreadyRegistered, PerhapsNeedToRegister>> outputReferencesIfUnregistered;
-    std::map<std::string, PosixStat> outputStats;
-    for (auto & [outputName, _] : drv.outputs) {
-        auto scratchOutput = get(scratchOutputs, outputName);
-        assert(scratchOutput);
-        auto actualPath = realPathInHost(*scratchOutput);
+    struct OutputFile
+    {
+        std::shared_ptr<BuildingStore::ScratchDir> dir;
+        OsCanonPath relPath;
+#ifndef _WIN32
+        std::optional<std::pair<uid_t, uid_t>> uidRange;
+#endif
 
-        outputsToSort.insert(outputName);
+        Descriptor rawFd() const
+        {
+            return dir->fd().get();
+        }
+    };
 
-        /* Updated wanted info to remove the outputs we definitely don't need to register */
-        auto initialOutput = get(initialOutputs, outputName);
-        assert(initialOutput);
-        auto & initialInfo = *initialOutput;
+    std::shared_ptr<BuildingStore::ScratchDir> scratchDir;
+    std::map<std::string, OutputFile> outputFiles;
+    {
+        std::map<std::string, OsCanonPath> movedOutputs;
+        std::tie(scratchDir, movedOutputs) = moveOutputsToScratchDir();
+        assert(scratchDir);
+        for (auto & [outputName, relPath] : movedOutputs) {
+            outputFiles.emplace(
+                outputName,
+                OutputFile{
+                    .dir = scratchDir,
+                    .relPath = relPath,
+#ifndef _WIN32
+                    .uidRange = buildUser ? std::optional(buildUser->getUIDRange()) : std::nullopt,
+#endif
+                });
+        }
+    }
 
-        /* Don't register if already valid, and not checking */
-        bool wanted = buildMode == bmCheck || !(initialInfo.known && initialInfo.known->isValid());
-        if (!wanted) {
-            outputReferencesIfUnregistered.insert_or_assign(
-                outputName, AlreadyRegistered{.path = initialInfo.known->path});
-            continue;
+    std::map<std::string, StorePath> selfReferencedCAPaths;
+
+    StringSet wanted;
+
+    // OUTPUT REWRITES
+    {
+        StringMap outputRewrites;
+
+        auto rewriteRefs = [&outputRewrites](const StorePathSet & refs) -> StorePathSet {
+            StorePathSet rewrittenRefs;
+            for (auto & r : refs) {
+                auto name = r.name();
+                auto origHash = std::string{r.hashPart()};
+                if (auto outputRewrite = get(outputRewrites, origHash)) {
+                    std::string newRef = *outputRewrite;
+                    newRef += '-';
+                    newRef += name;
+                    rewrittenRefs.insert(StorePath{newRef});
+                } else {
+                    rewrittenRefs.insert(r);
+                }
+            }
+            return rewrittenRefs;
+        };
+
+        StringSet outputsToSort;
+
+        /* DOES NOT include self-references as referrers. This
+           includes outputs that need to have their hash calculated
+           eagerly because their floating CA path CAUSES other outputs
+           to be rewritten. */
+        StringSet outputsWithReferrers;
+        /* DOES include self-references. This includes outputs that
+           need to be rewritten either because it references paths
+           that must be renamed or because we assume it does to avoid
+           scanning. */
+        StringSet outputsWithReferences;
+
+        /* First, assemble statically known information. */
+        for (auto & [outputName, output] : drv.outputs) {
+            auto optScratchPath = get(scratchOutputs, outputName);
+            assert(optScratchPath);
+            auto & scratchPath = *optScratchPath;
+
+            auto optInitial = get(initialOutputs, outputName);
+            assert(optInitial);
+            auto & initial = *optInitial;
+
+            if (buildMode != bmCheck && initial.known && initial.known->isValid()) {
+                if (initial.known->path != scratchPath)
+                    outputRewrites[std::string{scratchPath.hashPart()}] = std::string{initial.known->path.hashPart()};
+                continue;
+            }
+            wanted.insert(outputName);
+
+            auto path = output.path(*store, drv.name, outputName);
+            assert(output.isFloating() != (bool) path);
+            if (path) {
+                if (path != scratchPath)
+                    outputRewrites[std::string{scratchPath.hashPart()}] = std::string{path->hashPart()};
+                /* Assume non-floating paths need to be rewritten to
+                   avoid scanning. Will be skipped if there's no
+                   rewrites. */
+                outputsWithReferences.insert(outputName);
+            }
+            if (output.isFloating())
+                outputsToSort.insert(outputName);
         }
 
-        auto optSt = maybeLstat(actualPath);
-        if (!optSt)
-            throw BuildError(
-                BuildResult::Failure::OutputRejected,
-                "builder for '%s' failed to produce output path for output '%s' at %s",
-                store->printStorePath(drvPath),
-                outputName,
-                PathFmt(actualPath));
-        PosixStat & st = *optSt;
+        /* Next, scan the floating outputs for references, so that
+           they can be rewritten after their dependencies' rewritten
+           paths have been calculated. */
+        std::map<std::string, StoreReferences> referencesByName;
+        auto topoSortResult = topoSort(outputsToSort, [&](const std::string & outputName) -> StringSet {
+            auto optOutputFile = get(outputFiles, outputName);
+            assert(optOutputFile);
+            auto & outputFile = *optOutputFile;
 
-#if !defined(__CYGWIN__) && !defined(_WIN32)
-        /* Check that the output is not group or world writable, as
-           that means that someone else can have interfered with the
-           build.  Also, the output should be owned by the build
-           user. */
-        if ((!S_ISLNK(st.st_mode) && (st.st_mode & (S_IWGRP | S_IWOTH)))
-            || (buildUser && st.st_uid != buildUser->getUID()))
-            throw BuildError(
-                BuildResult::Failure::OutputRejected,
-                "suspicious ownership or permission on %s for output '%s'; rejecting this build output",
-                PathFmt(actualPath),
-                outputName);
-#endif
+            auto optScratchPath = get(scratchOutputs, outputName);
+            assert(optScratchPath);
+            auto & scratchPath = *optScratchPath;
 
-        /* Canonicalise first.  This ensures that the path we're
-           rewriting doesn't contain a hard link to /etc/shadow or
-           something like that. */
-        canonicalisePathMetaData(
-            actualPath,
-            {
+            auto refsSink = PathRefScanSink::fromPaths(referenceablePaths);
+            auto freezer = outputFile.dir->freeze(
+                outputFile.relPath
 #ifndef _WIN32
-                .uidRange = buildUser ? std::optional(buildUser->getUIDRange()) : std::nullopt,
+                ,
+                outputFile.uidRange
 #endif
-                NIX_WHEN_SUPPORT_ACLS(localSettings.ignoredAcls)},
-            inodesSeen);
+            );
+            freezer->addSink(refsSink);
 
+            std::tie(outputFile.dir, outputFile.relPath) = freezer->execute();
+            auto references = refsSink.getResultPaths();
+
+            StringSet referencedNames;
+            StoreReferences refs;
+            for (auto & refPath : references) {
+                if (refPath == scratchPath) {
+                    refs.self = true;
+                    outputsWithReferences.insert(outputName);
+                } else {
+                    refs.others.insert(refPath);
+                    if (auto optScratchRefName = get(scratchOutputsInverse, refPath)) {
+                        outputsWithReferences.insert(outputName);
+
+                        auto scratchRefName = *optScratchRefName;
+                        outputsWithReferrers.insert(scratchRefName);
+                        referencedNames.insert(scratchRefName);
+                    }
+                }
+            }
+
+            referencesByName.insert_or_assign(outputName, std::move(refs));
+
+            return referencedNames;
+        });
+
+        auto sortedOutputNames = std::visit(
+            overloaded{
+                [&](Cycle<std::string> & cycle) -> std::vector<std::string> {
+                    // TODO with more -vvvv also show the temporary paths for manual inspection.
+                    throw BuildError(
+                        BuildResult::Failure::OutputRejected,
+                        "cycle detected in build of '%s' in the references of output '%s' from output '%s'",
+                        store->printStorePath(drvPath),
+                        cycle.path,
+                        cycle.parent);
+                },
+                [](auto & sorted) { return sorted; }},
+            topoSortResult);
+
+        std::vector<std::string> toRewrite;
+        for (auto & outputName : sortedOutputNames | std::views::reverse) {
+            toRewrite.push_back(outputName);
+        }
+        for (auto & outputName : wanted) {
+            if (!outputsToSort.contains(outputName))
+                toRewrite.push_back(outputName);
+        }
+
+        /* Do the rewrites */
+        for (auto & outputName : toRewrite) {
+            auto optOutput = get(drv.outputs, outputName);
+            assert(optOutput);
+            auto & output = *optOutput;
+
+            auto optScratchPath = get(scratchOutputs, outputName);
+            assert(optScratchPath);
+            auto & scratchPath = *optScratchPath;
+
+            auto optOutputFile = get(outputFiles, outputName);
+            assert(optOutputFile);
+            auto & outputFile = *optOutputFile;
+
+            std::optional<StoreReferences> optReferences = std::nullopt;
+            if (auto refs = get(referencesByName, outputName)) {
+                optReferences = StoreReferences{
+                    .others = rewriteRefs(refs->others),
+                    .self = refs->self,
+                };
+            }
+
+            Sink * sink = nullptr;
+
+            std::optional<HashSink> caSink = std::nullopt;
+            std::string oldHashPart{scratchPath.hashPart()};
+            auto scratchAccessor = SourcePath{makeFSSourceAccessorAt(outputFile.rawFd(), outputFile.relPath.path())};
+            auto optCADetails = output.caDetails();
+            std::function<Hash()> getCAHash = nullptr;
+
+            /* Figure out the floating CA hash for referrers. */
+            if (optReferences && optReferences->self) {
+                /* For self-referencing paths, we have to do it up
+                   front in its own traversal to calculate that hash
+                   so the self-references can be rewritten in the main
+                   rewriting traversal. */
+
+                auto references = *optReferences;
+
+                assert(optCADetails);
+                auto & [method, hashAlgo] = *optCADetails;
+
+                auto caSelfHash = [&]() {
+                    auto fim = method.getFileIngestionMethod();
+                    switch (fim) {
+                    case FileIngestionMethod::Flat:
+                    case FileIngestionMethod::NixArchive: {
+                        MaskedHashSink caSelfSink{hashAlgo, oldHashPart};
+                        RewritingSink rsink{outputRewrites, caSelfSink};
+                        /* don't need to use freeze here because the
+                           refscan already froze */
+                        dumpPath(scratchAccessor, rsink, (FileSerialisationMethod) fim);
+                        rsink.flush();
+                        return caSelfSink.finish().hash;
+                    }
+                    case FileIngestionMethod::Git: {
+                        /* git hashing does not allow references, but
+                           we're in a branch where there's a self ref */
+                        unreachable();
+                    }
+                    }
+                    unreachable();
+                }();
+
+                auto path = store->makeFixedOutputPathFromCA(
+                    outputPathName(drv.name, outputName),
+                    ContentAddressWithReferences::fromParts(method, caSelfHash, references));
+
+                outputRewrites[std::string{scratchPath.hashPart()}] = std::string{path.hashPart()};
+                selfReferencedCAPaths.insert_or_assign(outputName, path);
+            } else if (outputsWithReferrers.contains(outputName)) {
+                /* Otherwise, we only need to calculate the CA hash if
+                   there are actually referrers of this path that need
+                   to be rewritten. This can tag along in the same
+                   traversal as the rewrite of this output, so we'll
+                   just set a sink and a callback to retrieve its
+                   output hash. */
+
+                assert(optCADetails);
+                auto & [method, hashAlgo] = *optCADetails;
+
+                auto fim = method.getFileIngestionMethod();
+                /* Ideally all of these would use a sink / hook, but
+                   we only have hooks for NARs right now. */
+                switch (fim) {
+                case FileIngestionMethod::NixArchive:
+                    sink = &caSink.emplace(hashAlgo);
+                    getCAHash = [&caSink]() { return caSink->finish().hash; };
+                    break;
+                case FileIngestionMethod::Flat:
+                case FileIngestionMethod::Git:
+                    getCAHash = [&scratchAccessor, fim, &hashAlgo]() {
+                        return hashPath(scratchAccessor, fim, hashAlgo).first;
+                    };
+                    break;
+                }
+            }
+
+            if (/* Nothing to calculate, */
+                !outputsWithReferrers.contains(outputName)
+                /* and nothing to rewrite. */
+                && (!outputsWithReferences.contains(outputName) || outputRewrites.empty()))
+                continue;
+
+            std::unique_ptr<FinishSink> restoreSink = nullptr;
+            std::optional<RewritingSink> rewriter = std::nullopt;
+            std::optional<TeeSink> teeSink = std::nullopt;
+            std::optional<OsFilename> optTmpFilename = std::nullopt;
+            AutoCloseFD optParentFd;
+            if (outputsWithReferences.contains(outputName) && !outputRewrites.empty()) {
+                /* Create the restore sink. Note, this augments the
+                   sink that was set for the CA hash above so that it
+                   sees the rewritten output. If rewriting isn't
+                   needed, that sink remains intact for the traversal
+                   anyway. */
+                auto optParentChild = outputFile.relPath.splitParent();
+                assert(optParentChild);
+                auto & [parentPath, filename] = *optParentChild;
+
+                auto & tmpFilename = optTmpFilename.emplace(OsFilename::fromPathAsserting(filename.path() + ".tmp"));
+                optParentFd = AutoCloseFD{::openat(
+                    outputFile.rawFd(),
+                    parentPath.empty() ? "." : parentPath.c_str(),
+                    O_DIRECTORY | O_RDONLY | O_CLOEXEC)};
+                if (!optParentFd)
+                    throw SysError(
+                        "opening directory %s", PathFmt(descriptorToPath(outputFile.rawFd()) / parentPath.path()));
+                restoreSink = sourceToSink([&optParentFd, tmpFilename](Source & source) {
+                    RestoreSink r{optParentFd.get(), tmpFilename};
+                    parseDump(r, source);
+                });
+                assert(restoreSink);
+                sink = &rewriter.emplace(
+                    outputRewrites, sink ? static_cast<Sink &>(teeSink.emplace(*sink, *restoreSink)) : *restoreSink);
+            }
+
+            /* Finally, do the thing. */
+            auto freezer = outputFile.dir->freeze(
+                outputFile.relPath
+#ifndef _WIN32
+                ,
+                outputFile.uidRange
+#endif
+            );
+            if (sink)
+                freezer->addSink(*sink);
+            auto newFile = freezer->execute();
+            if (rewriter)
+                rewriter->flush();
+            if (restoreSink) {
+                assert(optTmpFilename);
+                assert(optParentFd);
+                restoreSink->finish();
+                /* The freezer semantics are deliberately ambiguous
+                   about the relationship between the original file
+                   path and the returned file path, except that there
+                   is exactly one file between them. Either the new
+                   path is the same as the original path, or the
+                   original path was vacated. In either case, once we
+                   delete the new path, the original path will be
+                   vacant for us to put the rewritten file at. */
+                deletePathAt(newFile.first->fd().get(), newFile.second.path());
+                movePathAt(optParentFd.get(), optTmpFilename->path(), outputFile.rawFd(), outputFile.relPath.path());
+#ifndef _WIN32
+                /* We've created these files ourselves, so checking
+                   the build user IDs no longer applies for taking
+                   ownership of them. */
+                outputFile.uidRange = std::nullopt;
+#endif
+            } else {
+                /* By contrast, if we didn't create a new rewritten
+                   file, we should just point at the new file the
+                   freezer returned. */
+                std::tie(outputFile.dir, outputFile.relPath) = std::move(newFile);
+            }
+
+            if (getCAHash) {
+                /* A self-referencing floating path already got put in
+                   outputRewrites for its own rewrite, but any other
+                   referenced floating path deferred to the freeze to
+                   calculate its hash, which needs to be added to
+                   outputRewrites now for the following rewrites. */
+                assert(optCADetails);
+                auto & [method, hashAlgo] = *optCADetails;
+
+                assert(optReferences);
+                auto & references = *optReferences;
+
+                auto caHash = getCAHash();
+                auto path = store->makeFixedOutputPathFromCA(
+                    outputPathName(drv.name, outputName),
+                    ContentAddressWithReferences::fromParts(method, caHash, references));
+
+                outputRewrites[std::string{scratchPath.hashPart()}] = std::string{path.hashPart()};
+            }
+        }
+
+        referenceablePaths = rewriteRefs(referenceablePaths);
+    } // OUTPUT REWRITES
+
+    /* refscanning is done here in the same traversal as the
+       addToStoreFromFS by passing these sinks to it and getting their
+       results in the ValidPathInfo callback. In principle, we could
+       reuse any refscan results from the rewriting pass, but that
+       would be more complicated and probably wouldn't meaningfully
+       improve performance since the store is going to process the NAR
+       serialisation of the path to calculate its narHash anyway. And
+       anyway, rewrites are not the typical real world use case these
+       days.
+
+       TODO: Collapse rewriting into this one pass (except for
+       floating self-refs). */
+    std::map<std::string, BuildingStore::ScratchPathInfo> toAdd;
+    std::map<std::string, std::shared_ptr<PathRefScanSink>> refScanners;
+    std::vector<std::unique_ptr<BuildingStore::Freezer>> freezers;
+    for (auto & outputName : wanted) {
         bool discardReferences = false;
         if (auto udr = get(drvOptions.unsafeDiscardReferences, outputName)) {
             discardReferences = *udr;
         }
 
-        StorePathSet references;
+        auto optOutputFile = get(outputFiles, outputName);
+        assert(optOutputFile);
+        auto & outputFile = *optOutputFile;
+
+        auto & freezer = freezers.emplace_back(outputFile.dir->freeze(
+            outputFile.relPath
+#ifndef _WIN32
+            ,
+            outputFile.uidRange
+#endif
+            ));
         if (discardReferences)
             debug("discarding references of output '%s'", outputName);
         else {
-            debug("scanning for references for output '%s' in temp location %s", outputName, PathFmt(actualPath));
-
-            /* Pass blank Sink as we are not ready to hash data at this stage. */
-            NullSink blank;
-            references = scanForReferences(blank, actualPath, referenceablePaths);
+            auto [iter, inserted] = refScanners.insert_or_assign(
+                outputName, std::make_shared<PathRefScanSink>(PathRefScanSink::fromPaths(referenceablePaths)));
+            freezer->addSink(*iter->second);
         }
 
-        StringSet referencedOutputs;
-        for (auto & r : references)
-            if (auto * o = get(scratchOutputsInverse, r))
-                referencedOutputs.insert(*o);
+        auto optOutput = get(drv.outputs, outputName);
+        assert(optOutput);
+        auto & output = *optOutput;
 
-        outputReferencesIfUnregistered.insert_or_assign(
+        auto optSelfRefPath = get(selfReferencedCAPaths, outputName);
+
+        toAdd.emplace(
             outputName,
-            PerhapsNeedToRegister{
-                .refs = references,
-                .otherOutputs = referencedOutputs,
+            BuildingStore::ScratchPathInfo{
+                .freezer = *freezer,
+                .caDetails = output.caDetails(),
+                .maskedPart = optSelfRefPath ? std::optional(optSelfRefPath->hashPart()) : std::nullopt,
             });
-        outputStats.insert_or_assign(outputName, std::move(st));
     }
 
-    StringSet emptySet;
+    std::exception_ptr registerableFailure = nullptr;
+    auto addedInfos = store->addToStoreFromFS(
+        toAdd,
+        buildMode == bmRepair ? Repair : NoRepair,
+        [&](const std::map<std::string, std::pair<HashResult, std::optional<ContentAddress>>> & hashes)
+            -> std::map<std::string, ValidPathInfo> {
+            std::map<std::string, ValidPathInfo> infos;
+            for (auto & [outputName, hashPair] : hashes) {
+                auto & [hash, caHash] = hashPair;
 
-    auto topoSortResult = topoSort(outputsToSort, [&](const std::string & name) -> const StringSet & {
-        auto * orifu = get(outputReferencesIfUnregistered, name);
-        if (!orifu)
-            throw BuildError(
-                BuildResult::Failure::OutputRejected,
-                "no output reference for '%s' in build of '%s'",
-                name,
-                store->printStorePath(drvPath));
-        return std::visit(
-            overloaded{
-                /* Since we'll use the already installed versions of these, we
-                   can treat them as leaves and ignore any references they
-                   have. */
-                [&](const AlreadyRegistered &) -> const StringSet & { return emptySet; },
-                [&](const PerhapsNeedToRegister & refs) -> const StringSet & { return refs.otherOutputs; },
-            },
-            *orifu);
-    });
+                auto optRefScanner = get(refScanners, outputName);
+                auto references = optRefScanner ? (*optRefScanner)->getResultPaths() : StorePathSet();
 
-    auto sortedOutputNames = std::visit(
-        overloaded{
-            [&](Cycle<std::string> & cycle) -> std::vector<std::string> {
-                // TODO with more -vvvv also show the temporary paths for manual inspection.
-                throw BuildError(
-                    BuildResult::Failure::OutputRejected,
-                    "cycle detected in build of '%s' in the references of output '%s' from output '%s'",
-                    store->printStorePath(drvPath),
-                    cycle.path,
-                    cycle.parent);
-            },
-            [](auto & sorted) { return sorted; }},
-        topoSortResult);
-
-    OutputPathMap finalOutputs;
-
-    for (auto & outputName : sortedOutputNames | std::views::reverse) {
-        auto output = get(drv.outputs, outputName);
-        auto scratchPath = get(scratchOutputs, outputName);
-        assert(output && scratchPath);
-        auto actualPath = realPathInHost(*scratchPath);
-
-        /* An optional file descriptor of a directory used for intermediate
-           operations. */
-        AutoCloseFD tempDirFd;
-        /* RAII cleanup of a temporary directory inside the store that is used
-           for intermediate operations. */
-        AutoDelete delTempDir;
-
-        auto finish = [&](StorePath finalStorePath) {
-            /* Store the final path */
-            finalOutputs.insert_or_assign(outputName, finalStorePath);
-            /* The rewrite rule will be used in downstream outputs that refer to
-               use. This is why the topological sort is essential to do first
-               before this for loop. */
-            if (*scratchPath != finalStorePath)
-                outputRewrites[std::string{scratchPath->hashPart()}] = std::string{finalStorePath.hashPart()};
-        };
-
-        auto orifu = get(outputReferencesIfUnregistered, outputName);
-        assert(orifu);
-
-        std::optional<StorePathSet> referencesOpt = std::visit(
-            overloaded{
-                [&](const AlreadyRegistered & skippedFinalPath) -> std::optional<StorePathSet> {
-                    finish(skippedFinalPath.path);
-                    return std::nullopt;
-                },
-                [&](const PerhapsNeedToRegister & r) -> std::optional<StorePathSet> { return r.refs; },
-            },
-            *orifu);
-
-        if (!referencesOpt)
-            continue;
-        auto references = *referencesOpt;
-
-        auto rewriteOutput = [&](const StringMap & rewrites) {
-            /* Apply hash rewriting if necessary. */
-            if (!rewrites.empty()) {
-                debug("rewriting hashes in %1%; cross fingers", PathFmt(actualPath));
-
-                /* FIXME: Is this actually streaming? */
-                auto source = sinkToSource([&](Sink & nextSink) {
-                    RewritingSink rsink(rewrites, nextSink);
-                    dumpPath(actualPath, rsink);
-                    rsink.flush();
-                });
-                /* Put the temporary copy in a directory inaccessible to the builder.
-                   actualPath might point inside the build chroot, which is controlled
-                   by the derivation builder. */
-                auto [rewriteTempDir, rewriteTempDirFd] = localStore.createTempDirInStore();
-                AutoDelete delRewriteTempDir(rewriteTempDir);
-                auto tmpName = OsFilename::fromPathAsserting("x");
-                RestoreSink restoreSink{rewriteTempDirFd.get(), tmpName};
-                parseDump(restoreSink, *source);
-                deletePath(actualPath);
-                movePath(rewriteTempDir / tmpName.path(), actualPath);
-
-                // todo: canonicalise before move
-                /* FIXME: set proper permissions in restorePath() so
-                   we don't have to do another traversal. */
-                canonicalisePathMetaData(
-                    actualPath,
-                    {
-#ifndef _WIN32
-                        // builder UIDs are already dealt with
-                        .uidRange = std::nullopt,
-#endif
-                        NIX_WHEN_SUPPORT_ACLS(localSettings.ignoredAcls)},
-                    inodesSeen);
-            }
-        };
-
-        auto rewriteRefs = [&]() -> StoreReferences {
-            /* In the CA case, we need the rewritten refs to calculate the
-               final path, therefore we look for a *non-rewritten
-               self-reference, and use a bool rather try to solve the
-               computationally intractable fixed point. */
-            StoreReferences res{
-                .self = false,
-            };
-            for (auto & r : references) {
-                auto name = r.name();
-                auto origHash = std::string{r.hashPart()};
-                if (r == *scratchPath) {
-                    res.self = true;
-                } else if (auto outputRewrite = get(outputRewrites, origHash)) {
-                    std::string newRef = *outputRewrite;
-                    newRef += '-';
-                    newRef += name;
-                    res.others.insert(StorePath{newRef});
-                } else {
-                    res.others.insert(r);
-                }
-            }
-            return res;
-        };
-
-        auto newInfoFromCA = [&](const DerivationOutput::CAFloating outputHash) -> ValidPathInfo {
-            auto st = get(outputStats, outputName);
-            if (!st)
-                throw BuildError(
-                    BuildResult::Failure::OutputRejected,
-                    "output path %1% without valid stats info",
-                    PathFmt(actualPath));
-            if (outputHash.method.getFileIngestionMethod() == FileIngestionMethod::Flat) {
-                /* The output path should be a regular file without execute permission. */
-                if (!S_ISREG(st->st_mode) || (st->st_mode & S_IXUSR) != 0)
-                    throw BuildError(
-                        BuildResult::Failure::OutputRejected,
-                        "output path %1% should be a non-executable regular file "
-                        "since recursive hashing is not enabled (one of outputHashMode={flat,text} is true)",
-                        PathFmt(actualPath));
-            }
-            rewriteOutput(outputRewrites);
-            /* FIXME optimize and deduplicate with addToStore */
-            std::string oldHashPart{scratchPath->hashPart()};
-            auto got = [&] {
-                auto fim = outputHash.method.getFileIngestionMethod();
-                switch (fim) {
-                case FileIngestionMethod::Flat:
-                case FileIngestionMethod::NixArchive: {
-                    MaskedHashSink caSink{outputHash.hashAlgo, oldHashPart};
-                    auto fim = outputHash.method.getFileIngestionMethod();
-                    dumpPath(
-                        {makeFSSourceAccessor(actualPath), CanonPath::root}, caSink, (FileSerialisationMethod) fim);
-                    return caSink.finish().hash;
-                }
-                case FileIngestionMethod::Git: {
-                    return git::dumpHash(outputHash.hashAlgo, {makeFSSourceAccessor(actualPath), CanonPath::root}).hash;
-                }
-                }
-                unreachable();
-            }();
-
-            auto newInfo0 = ValidPathInfo::makeFromCA(
-                *store,
-                outputPathName(drv.name, outputName),
-                ContentAddressWithReferences::fromParts(outputHash.method, std::move(got), rewriteRefs()),
-                Hash::dummy);
-            if (*scratchPath != newInfo0.path) {
-                // If the path has some self-references, we need to rewrite
-                // them.
-                // (note that this doesn't invalidate the ca hash we calculated
-                // above because it's computed *with the self-references masked*, so
-                // it already takes this rewrite into account).
-                rewriteOutput(StringMap{{oldHashPart, std::string(newInfo0.path.hashPart())}});
-            }
-
-            {
-                HashResult narHashAndSize = hashPath(
-                    {makeFSSourceAccessor(actualPath), CanonPath::root},
-                    FileSerialisationMethod::NixArchive,
-                    HashAlgorithm::SHA256);
-                newInfo0.narHash = narHashAndSize.hash;
-                newInfo0.narSize = narHashAndSize.numBytesDigested;
-            }
-
-            assert(newInfo0.ca);
-            return newInfo0;
-        };
-
-        auto moveOutputToTempDir = [&]() -> void {
-            std::filesystem::path tempDir;
-            std::tie(tempDir, tempDirFd) = localStore.createTempDirInStore();
-            delTempDir = AutoDelete(tempDir);
-
-            auto tmpOutput = tempDir / "x";
-
-            // todo: fs move semantics
-            /* Copy files to break stale file descriptors. copyRecursive below will use
-               reflinking to optimise the copying overhead. */
-            auto pathAccessor = makeFSSourceAccessor(actualPath);
-            auto restoreSink = RestoreSink::forPath(tmpOutput, store->getLocalSettings().fsyncStorePaths);
-            copyRecursive(*pathAccessor, CanonPath::root, restoreSink);
-            /* This makes it slightly harder to make sense of the control flow. The rule
-               of thumb is that actualPath points to the current location of the stuff
-               that we'll end up registering. */
-            actualPath = std::move(tmpOutput);
-        };
-
-        ValidPathInfo newInfo = std::visit(
-            overloaded{
-
-                [&](const DerivationOutput::InputAddressed & output) {
-                    /* input-addressed case */
-                    auto requiredFinalPath = output.path;
-                    /* Preemptively add rewrite rule for final hash, as that is
-                       what the NAR hash will use rather than normalized-self references */
-                    if (*scratchPath != requiredFinalPath)
-                        outputRewrites.insert_or_assign(
-                            std::string{scratchPath->hashPart()}, std::string{requiredFinalPath.hashPart()});
-                    rewriteOutput(outputRewrites);
-                    HashResult narHashAndSize = hashPath(
-                        {makeFSSourceAccessor(actualPath), CanonPath::root},
-                        FileSerialisationMethod::NixArchive,
-                        HashAlgorithm::SHA256);
-                    ValidPathInfo newInfo0{requiredFinalPath, {*store, narHashAndSize.hash}};
-                    newInfo0.narSize = narHashAndSize.numBytesDigested;
-                    auto refs = rewriteRefs();
-                    newInfo0.references = std::move(refs.others);
-                    if (refs.self)
-                        newInfo0.references.insert(newInfo0.path);
-                    return newInfo0;
-                },
-
-                [&](const DerivationOutput::CAFixed & dof) {
-                    auto & wanted = dof.ca.hash;
-                    moveOutputToTempDir();
-                    return newInfoFromCA(
-                        DerivationOutput::CAFloating{
-                            .method = dof.ca.method,
-                            .hashAlgo = wanted.algo,
-                        });
-                },
-
-                [&](const DerivationOutput::CAFloating & dof) { return newInfoFromCA(dof); },
-
-                [&](const DerivationOutput::Deferred &) -> ValidPathInfo {
-                    // No derivation should reach that point without having been
-                    // rewritten first
-                    unreachable();
-                },
-
-                [&](const DerivationOutput::Impure & doi) {
-                    moveOutputToTempDir();
-                    return newInfoFromCA(
-                        DerivationOutput::CAFloating{
-                            .method = doi.method,
-                            .hashAlgo = doi.hashAlgo,
-                        });
-                },
-
-            },
-            output->raw);
-
-        /* FIXME: set proper permissions in restorePath() so
-            we don't have to do another traversal. */
-        canonicalisePathMetaData(
-            actualPath,
-            {
-#ifndef _WIN32
-                // builder UIDs are already dealt with
-                .uidRange = std::nullopt,
-#endif
-                NIX_WHEN_SUPPORT_ACLS(localSettings.ignoredAcls)},
-            inodesSeen);
-
-        /* Calculate where we'll move the output files. In the checking case we
-           will leave leave them where they are, for now, rather than move to
-           their usual "final destination" */
-        auto finalDestPath = store->printStorePath(newInfo.path);
-
-        /* Lock final output path, if not already locked. This happens with
-           floating CA derivations and hash-mismatching fixed-output
-           derivations. */
-        PathLocks dynamicOutputLock;
-        auto optFixedPath = output->path(*store, drv.name, outputName);
-        if (!optFixedPath || store->printStorePath(*optFixedPath) != finalDestPath) {
-            assert(newInfo.ca);
-
-            /* Don't wait on lock for the hash-mismatching fixed-output
-               derivation case, to avoid a deadlock in the case where a build
-               with the correct hash is in progress. */
-            // todo: lock new CA path
-            bool locked = dynamicOutputLock.lockPaths({store->toRealPath(newInfo.path)}, "", !optFixedPath);
-
-            /* If we can't lock the correct path, clean up and bail now. */
-            if (!locked) {
-                debug(
-                    "failed to lock correct output path of %s, namely %s, not moving output",
-                    store->printStorePath(drvPath),
-                    PathFmt(store->toRealPath(newInfo.path)));
-                deletePath(actualPath);
-                /* Trigger the hash-mismatch error. */
-                checkCAOutput(*store, drvPath, *output, newInfo, outputName);
-                unreachable();
-            }
-        }
-
-        /* Move files, if needed */
-        if (store->toRealPath(newInfo.path) != actualPath) {
-            if (buildMode == bmRepair) {
-                /* Path already exists, need to replace it */
-                // todo: repair by replacing with new output
-                replaceValidPath(store->toRealPath(newInfo.path), actualPath);
-            } else if (buildMode == bmCheck) {
-                /* Path already exists, and we want to compare, so we leave out
-                   new path in place. */
-            } else if (localStore.isValidPath(newInfo.path)) {
-                /* Path already exists because CA path produced by something
-                   else. No moving needed. */
-                assert(newInfo.ca);
-                /* Can delete our scratch copy now. */
-                deletePath(actualPath);
-            } else {
-                // todo: put the new output in the final place
-                auto destPath = store->toRealPath(newInfo.path);
-                deletePath(destPath);
-                movePath(actualPath, destPath);
-            }
-        }
-
-        if (buildMode == bmCheck) {
-            /* Check against already registered outputs */
-
-            if (localStore.isValidPath(newInfo.path)) {
-                ValidPathInfo oldInfo(*localStore.queryPathInfo(newInfo.path));
-                if (newInfo.narHash != oldInfo.narHash) {
-                    auto * diffHook = localSettings.getDiffHook();
-                    if (diffHook || settings.keepFailed) {
-                        // todo: move mismatched outputs
-                        auto dst = store->toRealPath(newInfo.path);
-                        dst += ".check";
-                        deletePath(dst);
-                        movePath(actualPath, dst);
-
-                        if (diffHook) {
-                            handleDiffHook(
-                                *diffHook,
-#ifndef _WIN32
-                                buildUser ? std::optional(buildUser->getUID()) : std::nullopt,
-                                buildUser ? std::optional(buildUser->getGID()) : std::nullopt,
-#endif
-                                finalDestPath,
-                                dst,
-                                store->printStorePath(drvPath),
-                                tmpDir);
+                StorePath path = [&]() {
+                    if (caHash) {
+                        auto selfRef = get(selfReferencedCAPaths, outputName);
+                        StoreReferences storeReferences{
+                            .self = (bool) selfRef,
+                        };
+                        for (auto ref : references) {
+                            if (!selfRef || ref != *selfRef)
+                                storeReferences.others.insert(ref);
                         }
 
-                        throw NotDeterministic(
-                            "derivation '%s' may not be deterministic: output %s differs from %s",
-                            store->printStorePath(drvPath),
-                            PathFmt(store->toRealPath(newInfo.path)),
-                            PathFmt(dst));
-                    } else
-                        throw NotDeterministic(
-                            "derivation '%s' may not be deterministic: output %s differs",
-                            store->printStorePath(drvPath),
-                            PathFmt(store->toRealPath(newInfo.path)));
+                        auto path = store->makeFixedOutputPathFromCA(
+                            outputPathName(drv.name, outputName),
+                            ContentAddressWithReferences::fromParts(caHash->method, caHash->hash, storeReferences));
+                        assert(!selfRef || path == *selfRef);
+                        return path;
+                    } else {
+                        auto optOutput = get(drv.outputs, outputName);
+                        assert(optOutput);
+                        auto & output = *optOutput;
+
+                        auto path = output.path(*store, drv.name, outputName);
+                        assert(path);
+                        return *path;
+                    }
+                }();
+
+                ValidPathInfo newInfo{path, {*store, hash.hash}};
+                newInfo.deriver = drvPath;
+                newInfo.narSize = hash.numBytesDigested;
+                newInfo.references = references;
+                newInfo.ca = caHash;
+                newInfo.ultimate = true;
+
+                if (buildMode == bmCheck) {
+                    /* Check against already registered outputs */
+
+                    if (store->isValidPath(newInfo.path)) {
+                        ValidPathInfo oldInfo(*store->queryPathInfo(newInfo.path));
+                        if (newInfo.narHash != oldInfo.narHash) {
+                            auto * diffHook = localSettings.getDiffHook();
+                            if (diffHook || settings.keepFailed) {
+                                auto optOutputFile = get(outputFiles, outputName);
+                                assert(optOutputFile);
+                                auto & outputFile = *optOutputFile;
+
+                                if (settings.keepFailed) {
+                                    printInfo(
+                                        "note: keeping nondeterministic output: %s",
+                                        PathFmt(descriptorToPath(outputFile.rawFd()) / outputFile.relPath.path()));
+                                    outputFile.dir->leak();
+                                }
+
+                                if (diffHook) {
+                                    handleDiffHook(
+                                        *diffHook,
+#ifndef _WIN32
+                                        buildUser ? std::optional(buildUser->getUID()) : std::nullopt,
+                                        buildUser ? std::optional(buildUser->getGID()) : std::nullopt,
+#endif
+                                        store->printStorePath(newInfo.path),
+                                        descriptorToPathThrowing(outputFile.dir->fd().get())
+                                            / outputFile.relPath.path(),
+                                        store->printStorePath(drvPath),
+                                        tmpDir);
+                                }
+
+                                throw NotDeterministic(
+                                    "derivation '%s' may not be deterministic: output %s differs from %s",
+                                    store->printStorePath(drvPath),
+                                    PathFmt(store->toRealPath(newInfo.path)),
+                                    PathFmt(descriptorToPath(outputFile.rawFd()) / outputFile.relPath.path()));
+                            } else
+                                throw NotDeterministic(
+                                    "derivation '%s' may not be deterministic: output %s differs",
+                                    store->printStorePath(drvPath),
+                                    PathFmt(store->toRealPath(newInfo.path)));
+                        }
+                    }
                 }
 
-                /* Since we verified the build, it's now ultimately trusted. */
-                if (!oldInfo.ultimate) {
-                    oldInfo.ultimate = true;
-                    oldInfo.sign(localStore);
-                    localStore.registerValidPaths({{oldInfo.path, oldInfo}});
-                }
+                infos.insert_or_assign(outputName, newInfo);
             }
-        } else {
-            /* do tasks relating to registering these outputs */
+            registerableFailure = checkOutputs(*store, drvPath, drv, drvOptions.outputChecks, infos);
+            if (buildMode == bmCheck)
+                return {};
 
-            /* For debugging, print out the referenced and unreferenced paths. */
-            for (auto & i : inputPaths) {
-                if (references.count(i))
-                    debug("referenced input: '%1%'", store->printStorePath(i));
-                else
-                    debug("unreferenced input: '%1%'", store->printStorePath(i));
-            }
+            for (auto & [outputName, info] : infos)
+                info.sign(*store);
 
-            // todo: optimise output
-            if (!localStore.isValidPath(newInfo.path))
-                localStore.optimisePath(
-                    store->toRealPath(newInfo.path), NoRepair); // FIXME: combine with scanForReferences()
+            return infos;
+        });
 
-            newInfo.deriver = drvPath;
-            newInfo.ultimate = true;
-            newInfo.sign(localStore);
+    if (registerableFailure)
+        std::rethrow_exception(registerableFailure);
 
-            finish(newInfo.path);
-
-            /* If it's a CA path, register it right away. This is necessary if it
-               isn't statically known so that we can safely unlock the path before
-               the next iteration
-
-               This is also good so that if a fixed-output produces the
-               wrong path, we still store the result (just don't consider
-               the derivation successful, so if someone fixes the problem by
-               just changing the wanted hash, the redownload (or whateer
-               possibly quite slow thing it was) doesn't have to be done
-               again. */
-            if (newInfo.ca)
-                localStore.registerValidPaths({{newInfo.path, newInfo}});
-        }
-
-        /* Do this in both the check and non-check cases, because we
-           want `checkOutputs` below to work, which needs these path
-           infos. */
-        infos.emplace(outputName, std::move(newInfo));
-    }
-
-    /* Apply output checks. This includes checking of the wanted vs got
-       hash of fixed-outputs. */
-    checkOutputs(localStore, drvPath, drv, drvOptions.outputChecks, infos);
-
-    if (buildMode == bmCheck) {
+    if (buildMode == bmCheck)
         return {};
-    }
-
-    /* Register each output path as valid, and register the sets of
-       paths referenced by each of them.  If there are cycles in the
-       outputs, this will fail. */
-    {
-        ValidPathInfos infos2;
-        for (auto & [outputName, newInfo] : infos) {
-            infos2.insert_or_assign(newInfo.path, newInfo);
-        }
-        localStore.registerValidPaths(infos2);
-    }
 
     /* If we made it this far, we are sure the output matches the
        derivation That means it's safe to link the derivation to the
@@ -671,7 +644,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
        */
     SingleDrvOutputs builtOutputs;
 
-    for (auto & [outputName, newInfo] : infos) {
+    for (auto & [outputName, newInfo] : addedInfos) {
         auto oldinfo = get(initialOutputs, outputName);
         assert(oldinfo);
         auto thisRealisation = Realisation{
@@ -685,7 +658,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
         };
         if (experimentalFeatureSettings.isEnabled(Xp::CaDerivations) && !type(drv).isImpure()) {
             thisRealisation.sign();
-            localStore.registerDrvOutput(thisRealisation, NoCheckSigs);
+            store->registerDrvOutput(thisRealisation, NoCheckSigs);
         }
         builtOutputs.emplace(outputName, thisRealisation);
     }
@@ -693,7 +666,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
     return builtOutputs;
 }
 
-SingleDrvOutputs DerivationBuilderImpl::checkSubmittedOutputs(LocalStore & localStore)
+SingleDrvOutputs DerivationBuilderImpl::checkSubmittedOutputs()
 {
     // Submitted outputs from the recursive nix daemon
     // It's fine to lock here since all other threads with the reference have been shut down.
@@ -704,12 +677,13 @@ SingleDrvOutputs DerivationBuilderImpl::checkSubmittedOutputs(LocalStore & local
     std::map<std::string, ValidPathInfo> infos;
 
     for (auto & [outputName, outputPath] : *submittedOutputs) {
-        infos.emplace(outputName, *localStore.queryPathInfo(outputPath));
+        infos.emplace(outputName, *store->queryPathInfo(outputPath));
     }
 
     // checkOutputs only performs checks that make sense for both submitting and non-submitting derivations,
     // more verification steps needed afterward
-    checkOutputs(localStore, drvPath, drv, drvOptions.outputChecks, infos);
+    if (auto registerableFailure = checkOutputs(*store, drvPath, drv, drvOptions.outputChecks, infos))
+        std::rethrow_exception(registerableFailure);
 
     for (auto & [outputName, output] : drv.outputs) {
         // For some reason cannot be moved to checkOutputs, needs debugging
@@ -740,7 +714,7 @@ SingleDrvOutputs DerivationBuilderImpl::checkSubmittedOutputs(LocalStore & local
         };
 
         realisation.sign();
-        localStore.registerDrvOutput(realisation, NoCheckSigs);
+        store->registerDrvOutput(realisation, NoCheckSigs);
         builtOutputs.emplace(outputName, realisation);
 
         // TODO: handle --check

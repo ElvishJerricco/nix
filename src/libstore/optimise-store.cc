@@ -366,20 +366,6 @@ void LocalStore::optimiseStore()
     notice("%s freed by hard-linking %d files", renderSize(stats.bytesFreed), stats.filesLinked);
 }
 
-void LocalStore::optimisePath(const std::filesystem::path & path, RepairFlag repair)
-{
-    OptimiseStats stats;
-    InodeHash inodeHash;
-
-    assert(path.has_parent_path());
-    auto parentFd = valueOr(
-        openDirectory(path.parent_path()),
-        NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening directory %s", PathFmt(path.parent_path())));
-    if (config->getLocalSettings().autoOptimiseStore)
-        optimisePath_(
-            nullptr, stats, parentFd.get(), OsFilename::fromPathAsserting(path.filename()), inodeHash, repair);
-}
-
 class OptimisingRestoreHooks : public RestoreSinkHooks
 {
     std::shared_ptr<LocalStore> store;

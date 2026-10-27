@@ -1935,6 +1935,11 @@ struct LocalScratchDir : BuildingStore::ScratchDir
         std::optional<std::pair<uid_t, uid_t>>
 #endif
         ) override;
+
+    void leak() override
+    {
+        del.cancel();
+    }
 };
 
 void LocalFreezer::loop(Descriptor parentFd, const OsFilename & filename)
@@ -2088,7 +2093,7 @@ std::unique_ptr<BuildingStore::ScratchDir> LocalStore::scratchStoreDir()
         std::make_shared<InodesSeen>());
 }
 
-void replaceValidPathAt(
+static void replaceValidPathAt(
     Descriptor storeFd,
     const std::filesystem::path & storePath,
     Descriptor tmpFd,

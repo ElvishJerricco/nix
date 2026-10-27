@@ -1,6 +1,7 @@
 #pragma once
 ///@file
 
+#include "nix/store/building-store.hh"
 #include "nix/store/derivations.hh"
 #include "nix/store/derivation/options.hh"
 #include "nix/store/path-info.hh"
@@ -12,7 +13,7 @@ namespace nix {
  * info meets the requirements for a CA output.
  * Do nothing if outputSpec is not a CAFixed or CAFloating output.
  */
-void checkCAOutput(
+std::exception_ptr checkCAOutput(
     const StoreDirConfig & store,
     const StorePath & drvPath,
     const DerivationOutput & outputSpec,
@@ -28,9 +29,12 @@ void checkCAOutput(
  * needed info like the NAR size. However, the external (not other
  * output) references of the output must be valid, so we can compute the
  * closure size.
+ *
+ * @returns nullptr when successful, or an exception_ptr when the
+ * outputs should be registered before the exception is thrown.
  */
-void checkOutputs(
-    Store & store,
+std::exception_ptr checkOutputs(
+    BuildingStore & store,
     const StorePath & drvPath,
     const BasicDerivation & drv,
     const decltype(DerivationOptions<StorePath>::outputChecks) & drvOptions,

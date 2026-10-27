@@ -5,6 +5,7 @@
 #include "nix/util/file-system.hh"
 #include "nix/store/derivations.hh"
 #include "nix/store/local-store.hh"
+#include "nix/util/fs-sink.hh"
 #include "nix/util/processes.hh"
 #include "nix/store/builtins.hh"
 #include "nix/util/util.hh"
@@ -283,6 +284,37 @@ void UnixDerivationBuilderImpl::deleteOutput(const std::string & outputName)
     assert(scratchOutput);
     auto actualPath = store->toRealPath(*scratchOutput);
     deletePath(actualPath);
+}
+
+std::pair<std::unique_ptr<BuildingStore::ScratchDir>, std::map<std::string, OsCanonPath>>
+UnixDerivationBuilderImpl::moveOutputsToScratchDir()
+{
+    assert(buildsInRealStore());
+    std::map<std::string, OsCanonPath> relativePaths;
+    auto scratch = store->scratchStoreDir();
+    assert(scratch);
+    for (auto & [outputName, scratchPath] : scratchOutputs) {
+        auto actualPath = store->toRealPath(scratchPath);
+        auto optSt = maybeLstat(actualPath);
+        if (!optSt)
+            throw BuildError(
+                BuildResult::Failure::OutputRejected,
+                "builder for '%s' failed to produce output path for output '%s' at %s",
+                store->printStorePath(drvPath),
+                outputName,
+                PathFmt(actualPath));
+        movePathAt(AT_FDCWD, actualPath, scratch->fd().get(), outputName);
+        relativePaths.insert_or_assign(outputName, OsFilename::fromPathAsserting(outputName));
+    }
+    /* TODO: Ideally, we could pass this write cap back to the store
+       for addToStoreFromFS, but that would pollute the
+       addToStoreFromFS interface with locking that it doesn't
+       abstractly need. As is, this leaves a brief window between here
+       and the subsequent addToStoreFromFS call where these locks
+       aren't taken. It's harmless for store integrity, but may lead
+       to redundant work. */
+    writeCap.reset();
+    return std::make_pair(std::move(scratch), std::move(relativePaths));
 }
 
 AutoCloseFD UnixDerivationBuilderImpl::startBuild()

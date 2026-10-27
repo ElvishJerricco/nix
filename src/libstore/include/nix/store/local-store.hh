@@ -1,6 +1,7 @@
 #pragma once
 ///@file
 
+#include "nix/store/path-info.hh"
 #include "nix/store/sqlite.hh"
 
 #include "nix/store/building-store.hh"
@@ -398,11 +399,6 @@ public:
 
     void optimiseStore() override;
 
-    /**
-     * Optimise a single store path. Optionally, test the encountered
-     * symlinks for corruption.
-     */
-    void optimisePath(const std::filesystem::path & path, RepairFlag repair);
     friend class OptimisingRestoreHooks;
 
     bool verifyStore(bool checkContents, RepairFlag repair) override;
@@ -564,15 +560,7 @@ private:
 
     friend class StoreObjectSubstitutionGoal;
     friend struct DerivationGoal;
-    /* Only used for createTempDirInStore. */
-    friend class DerivationBuilderImpl;
 };
-
-void replaceValidPathAt(
-    Descriptor storeFd,
-    const std::filesystem::path & storePath,
-    Descriptor tmpFd,
-    const std::filesystem::path & tmpPath);
 
 std::unique_ptr<RestoreSinkHooks> makeOptimisingRestoreHooks(std::shared_ptr<LocalStore> store, RepairFlag repair);
 

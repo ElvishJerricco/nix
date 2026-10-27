@@ -168,6 +168,9 @@ protected:
 
     void deleteOutput(const std::string & outputName) override;
 
+    std::pair<std::unique_ptr<BuildingStore::ScratchDir>, std::map<std::string, OsCanonPath>>
+    moveOutputsToScratchDir() override;
+
     /**
      * Acquire a build user lock. Return nullptr if no lock is available.
      */

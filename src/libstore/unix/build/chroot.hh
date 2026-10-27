@@ -39,7 +39,7 @@ struct BuildChrootParams
  *
  * Creates the chroot directory structure and sets up necessary
  * directories (/tmp, /etc, store directory). Returns the chroot root
- * path.
+ * path relative to the chrootParentDir parameter.
  *
  * @param params Parameters for chroot setup
  * @return Pair of (chroot root path, cleanup object)

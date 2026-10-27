@@ -22,6 +22,7 @@ public:
      * The chroot root directory.
      */
     std::filesystem::path chrootRootDir;
+    std::filesystem::path rootChildDir;
 
     /**
      * RAII cleanup for the chroot directory.
@@ -43,11 +44,7 @@ public:
 
     void prepareSandbox() override;
 
-    SingleDrvOutputs registerOutputs(LocalStore & localStore) override;
-
     Strings getPreBuildHookArgs() override;
-
-    std::filesystem::path realPathInHost(const StorePath & p) override;
 
     void cleanupBuild(bool force) override;
 
@@ -57,6 +54,9 @@ protected:
     std::unique_ptr<Activity> directWriteAccess() override;
 
     void deleteOutput(const std::string & outputName) override;
+
+    std::pair<std::unique_ptr<BuildingStore::ScratchDir>, std::map<std::string, OsCanonPath>>
+    moveOutputsToScratchDir() override;
 };
 
 } // namespace nix

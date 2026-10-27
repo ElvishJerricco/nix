@@ -1,5 +1,9 @@
 #include "chroot-derivation-builder.hh"
-#include "nix/util/file-system.hh"
+#include "nix/util/file-system-at.hh"
+#include "nix/util/fs-sink.hh"
+#include "nix/util/os-canon-path.hh"
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "nix/util/logging.hh"
 
@@ -96,7 +100,8 @@ void ChrootDerivationBuilder::prepareSandbox()
     };
 
     // Create the chroot
-    chrootRootDir = setupBuildChroot(params);
+    rootChildDir = setupBuildChroot(params);
+    chrootRootDir = fdPath / rootChildDir;
 
     // Start with the default sandbox paths
     pathsInChroot = getPathsInSandbox();
@@ -122,21 +127,10 @@ void ChrootDerivationBuilder::prepareSandbox()
     }
 }
 
-SingleDrvOutputs ChrootDerivationBuilder::registerOutputs(LocalStore & localStore)
-{
-    nix::chmod(chrootRootDir / std::filesystem::path(store->getStoreDir()).relative_path(), 0755);
-    return DerivationBuilderImpl::registerOutputs(localStore);
-}
-
 Strings ChrootDerivationBuilder::getPreBuildHookArgs()
 {
     assert(!chrootRootDir.empty());
     return Strings({store->printStorePath(drvPath), chrootRootDir.native()});
-}
-
-std::filesystem::path ChrootDerivationBuilder::realPathInHost(const StorePath & p)
-{
-    return chrootRootDir / std::filesystem::path{store->printStorePath(p)}.relative_path();
 }
 
 void ChrootDerivationBuilder::deleteOutput(const std::string & outputName)
@@ -147,22 +141,41 @@ void ChrootDerivationBuilder::deleteOutput(const std::string & outputName)
     deletePath(chrootRootDir / std::filesystem::path{store->printStorePath(*scratchOutput)}.relative_path());
 }
 
+std::pair<std::unique_ptr<BuildingStore::ScratchDir>, std::map<std::string, OsCanonPath>>
+ChrootDerivationBuilder::moveOutputsToScratchDir()
+{
+    assert(chrootScratchDir);
+    std::map<std::string, OsCanonPath> relativePaths;
+    for (auto & [outputName, scratchPath] : scratchOutputs) {
+        auto relPath = OsCanonPath::fromPathAsserting(
+            rootChildDir / std::filesystem::path{store->printStorePath(scratchPath)}.relative_path());
+        auto optSt = maybeFstatat(chrootScratchDir->fd().get(), relPath.path());
+        if (!optSt)
+            throw BuildError(
+                BuildResult::Failure::OutputRejected,
+                "builder for '%s' failed to produce output path for output '%s' at %s",
+                store->printStorePath(drvPath),
+                outputName,
+                PathFmt(descriptorToPath(chrootScratchDir->fd().get()) / relPath.path()));
+        relativePaths.insert_or_assign(outputName, relPath);
+    }
+    /* The chroot's store dir isn't going to be needed as a store
+       anymore, so we can chown/chmod it to statisfy
+       safeParentDirectory here, rather than moving to a new path. */
+    auto storeDir = rootChildDir / std::filesystem::path(store->getStoreDir()).relative_path();
+    if (::fchownat(chrootScratchDir->fd().get(), storeDir.c_str(), ::geteuid(), ::getegid(), AT_SYMLINK_NOFOLLOW))
+        throw SysError("changing ownership of %s", PathFmt(descriptorToPath(chrootScratchDir->fd().get()) / storeDir));
+    if (::fchmodat(chrootScratchDir->fd().get(), storeDir.c_str(), 0700, AT_SYMLINK_NOFOLLOW))
+        throw SysError("changing ownership of %s", PathFmt(descriptorToPath(chrootScratchDir->fd().get()) / storeDir));
+    return std::make_pair(std::move(chrootScratchDir), relativePaths);
+}
+
 void ChrootDerivationBuilder::cleanupBuild(bool force)
 {
-    /* Move paths out of the chroot for easier debugging of
-       build failures. */
-    if (!force && buildMode == bmNormal)
-        for (auto & [_, status] : initialOutputs) {
-            if (!status.known)
-                continue;
-            if (buildMode != bmCheck && status.known->isValid())
-                continue;
-            std::filesystem::path p = store->toRealPath(status.known->path);
-            std::filesystem::path chrootPath = chrootRootDir / p.relative_path();
-            if (pathExists(chrootPath))
-                // todo: move failed outputs
-                std::filesystem::rename(chrootPath, p);
-        }
+    if (!force && settings.keepFailed && chrootScratchDir) {
+        printInfo("note: keeping chroot directory %s", PathFmt(descriptorToPath(chrootScratchDir->fd().get())));
+        chrootScratchDir->leak();
+    }
 
     chrootScratchDir.reset(); /* this runs the destructor */
 

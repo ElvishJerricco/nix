@@ -1276,8 +1276,8 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
            being valid. With builder-rpc-v0 the builder already submitted
            the outputs, so check those instead. */
         builtOutputs = drvOptions.getRequiredSystemFeatures(*drv).count(std::string{drvFeatureBuilderRpcV0})
-                           ? builder->checkSubmittedOutputs(*localBuildCap.localStore)
-                           : builder->registerOutputs(*localBuildCap.localStore);
+                           ? builder->checkSubmittedOutputs()
+                           : builder->registerOutputs();
         builder->cleanupBuild(true);
     } catch (BuilderFailureError & e) {
         builder.reset();

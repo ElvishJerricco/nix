@@ -227,7 +227,7 @@ public:
      *
      * Not used with `builder-rpc-v0`; see `checkSubmittedOutputs`.
      */
-    virtual SingleDrvOutputs registerOutputs(LocalStore & store) = 0;
+    virtual SingleDrvOutputs registerOutputs() = 0;
 
     /**
      * Check that the derivation outputs submitted by recursive-nix
@@ -235,7 +235,7 @@ public:
      *
      * Only used with `builder-rpc-v0`.
      */
-    virtual SingleDrvOutputs checkSubmittedOutputs(LocalStore & store) = 0;
+    virtual SingleDrvOutputs checkSubmittedOutputs() = 0;
 
     /**
      * Delete the temporary directory, if we have one.

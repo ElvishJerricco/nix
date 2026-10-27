@@ -9,28 +9,28 @@
 
 namespace nix {
 
-void checkCAOutput(
+std::exception_ptr checkCAOutput(
     const StoreDirConfig & store,
     const StorePath & drvPath,
     const DerivationOutput & outputSpec,
     const ValidPathInfo & info,
     const std::string & outputName)
 {
-    std::visit(
+    return std::visit(
         overloaded{
-            [&](const DerivationOutput::CAFixed & dof) {
+            [&](const DerivationOutput::CAFixed & dof) -> std::exception_ptr {
                 auto & wanted = dof.ca.hash;
 
                 /* Check wanted hash */
                 assert(info.ca);
                 auto & got = info.ca->hash;
                 if (wanted != got) {
-                    throw BuildError(
+                    return std::make_exception_ptr(BuildError(
                         BuildResult::Failure::HashMismatch,
                         "hash mismatch in fixed-output derivation '%s':\n  specified: %s\n     got:    %s",
                         store.printStorePath(drvPath),
                         wanted.to_string(HashFormat::SRI, true),
-                        got.to_string(HashFormat::SRI, true));
+                        got.to_string(HashFormat::SRI, true)));
                 }
                 if (!info.references.empty()) {
                     auto numViolations = info.references.size();
@@ -41,8 +41,9 @@ void checkCAOutput(
                         numViolations,
                         store.printStorePath(*info.references.begin()));
                 }
+                return nullptr;
             },
-            [&](const DerivationOutput::CAFloating & dof) {
+            [&](const DerivationOutput::CAFloating & dof) -> std::exception_ptr {
                 if (!info.ca.has_value()) {
                     throw BuildError(
                         BuildResult::Failure::OutputRejected,
@@ -71,16 +72,17 @@ void checkCAOutput(
                         printHashAlgo(info.ca->hash.algo),
                         printHashAlgo(dof.hashAlgo));
                 }
+                return nullptr;
             },
-            [&](const DerivationOutput::Deferred & _) {},
-            [&](const DerivationOutput::Impure & _) {},
-            [&](const DerivationOutput::InputAddressed & _) {},
+            [&](const DerivationOutput::Deferred & _) -> std::exception_ptr { return nullptr; },
+            [&](const DerivationOutput::Impure & _) -> std::exception_ptr { return nullptr; },
+            [&](const DerivationOutput::InputAddressed & _) -> std::exception_ptr { return nullptr; },
         },
         outputSpec.raw);
 }
 
-void checkOutputs(
-    Store & store,
+std::exception_ptr checkOutputs(
+    BuildingStore & store,
     const StorePath & drvPath,
     const BasicDerivation & drv,
     const decltype(DerivationOptions<StorePath>::outputChecks) & outputChecks,
@@ -89,6 +91,10 @@ void checkOutputs(
     std::map<StorePath, const ValidPathInfo &> outputsByPath;
     for (auto & output : outputs)
         outputsByPath.emplace(output.second.path, output.second);
+
+    /* Should only need zero or one of these; only relevant for FODs,
+       which can only have one output. */
+    std::exception_ptr out = nullptr;
 
     for (auto & pair : outputs) {
         // We can't use auto destructuring here because
@@ -117,7 +123,7 @@ void checkOutputs(
                 outputPathName(drv.name, outputName));
         }
 
-        checkCAOutput(store, drvPath, *outputSpec, info, outputName);
+        out = checkCAOutput(store, drvPath, *outputSpec, info, outputName);
 
         /* Compute the closure and closure size of some output. This
            is slightly tricky because some of its references (namely
@@ -257,6 +263,7 @@ void checkOutputs(
             },
             outputChecks);
     }
+    return out;
 }
 
 } // namespace nix

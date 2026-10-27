@@ -105,6 +105,14 @@ struct BuildingStore : virtual StoreDirConfig, virtual RealPathStore, virtual Pa
             std::optional<std::pair<uid_t, uid_t>> uidRange
 #endif
             ) = 0;
+
+        /**
+         * Disable auto-deletion of the directory. This is purely for
+         * exploratory purposes; the directory should still be
+         * considered an invalid path that's prone to being deleted by
+         * the store after this object is destroyed.
+         */
+        virtual void leak() = 0;
     };
 
     /**

@@ -64,7 +64,7 @@ protected:
     /**
      * Hash rewriting.
      */
-    StringMap inputRewrites, outputRewrites;
+    StringMap inputRewrites;
     typedef std::set<std::string> RedirectedOutputs;
     RedirectedOutputs redirectedOutputs;
 
@@ -85,23 +85,20 @@ protected:
     OutputPathMap scratchOutputs;
 
     /**
-     * Where an output path lives while the build runs.
-     *
-     * Sandboxing can put it somewhere other than its final home, so this
-     * is a hook rather than just `Store::toRealPath`.
-     */
-    virtual std::filesystem::path realPathInHost(const StorePath & p)
-    {
-        return store->toRealPath(p);
-    }
-
-    /**
      * Delete any file that exists where the build process writes a
      * given output to. Used to clean that location out before
      * starting the build and to remove uneeded output files after the
      * build is done.
      */
     virtual void deleteOutput(const std::string & outputName) = 0;
+
+    /**
+     * Returns a @ref BuildingStore::ScratchDir containing the build
+     * outputs, which may have been moved there from where the build
+     * process wrote them.
+     */
+    virtual std::pair<std::unique_ptr<BuildingStore::ScratchDir>, std::map<std::string, OsCanonPath>>
+    moveOutputsToScratchDir() = 0;
 
 
 public:
@@ -117,14 +114,14 @@ public:
     {
     }
 
-    SingleDrvOutputs registerOutputs(LocalStore & localStore) override;
+    SingleDrvOutputs registerOutputs() override;
 
     /**
      * Output paths from the `SubmitOutput` store command
      */
     Sync<OutputPathMap> submittedOutputs;
 
-    SingleDrvOutputs checkSubmittedOutputs(LocalStore & localStore) override;
+    SingleDrvOutputs checkSubmittedOutputs() override;
 };
 
 } // namespace nix

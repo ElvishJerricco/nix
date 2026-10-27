@@ -129,6 +129,17 @@ struct Output
      */
     std::optional<StorePath>
     path(const StoreDirConfig & store, std::string_view drvName, OutputNameView outputName) const;
+
+    /**
+     * For content addressed outputs, both fixed and floating, the
+     * serialisation method and algorithm used.
+     */
+    std::optional<std::pair<ContentAddressMethod, HashAlgorithm>> caDetails() const;
+
+    /**
+     * Whether the output is a CAFloating or Impure.
+     */
+    bool isFloating() const;
 };
 
 template<typename Out = Output>
