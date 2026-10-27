@@ -124,6 +124,12 @@ public:
     std::optional<OsCanonPath> parent() const;
 
     /**
+     * Split off the last component, or `std::nullopt` if this path is
+     * empty.
+     */
+    std::optional<std::pair<OsCanonPath, OsFilename>> splitParent() const;
+
+    /**
      * Whether `prefix` is this path or an ancestor of it.
      */
     bool isWithin(const OsCanonPath & prefix) const;

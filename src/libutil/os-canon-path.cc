@@ -113,6 +113,15 @@ std::optional<OsCanonPath> OsCanonPath::parent() const
     return OsCanonPath(std::move(p2));
 }
 
+std::optional<std::pair<OsCanonPath, OsFilename>> OsCanonPath::splitParent() const
+{
+    if (p.empty())
+        return std::nullopt;
+    auto res = *this;
+    res.pop();
+    return {{res, OsFilename(p.filename())}};
+}
+
 bool OsCanonPath::isWithin(const OsCanonPath & prefix) const
 {
     return std::ranges::mismatch(prefix.p, p).in1 == prefix.p.end();
