@@ -13,11 +13,6 @@
 #  include <sys/syscall.h>
 #endif
 
-#ifdef __FreeBSD__
-#  include <sys/param.h>
-#  include <sys/mount.h>
-#endif
-
 #include "nix/util/file-system.hh"
 #include "nix/util/file-system-at.hh"
 #include "nix/util/environment-variables.hh"
@@ -164,31 +159,15 @@ void setWriteTime(
 #endif
 }
 
-#ifdef __FreeBSD__
-#  define MOUNTEDPATHS_PARAM , std::set<std::filesystem::path> & mountedPaths
-#  define MOUNTEDPATHS_ARG , mountedPaths
-#else
-#  define MOUNTEDPATHS_PARAM
-#  define MOUNTEDPATHS_ARG
-#endif
-
 static void _deletePath(
     Descriptor parentfd,
-    const std::filesystem::path & path,
+    const OsFilename & name,
     uint64_t & bytesFreed,
     std::exception_ptr & ex,
-    bool forceDontChmod MOUNTEDPATHS_PARAM)
+    bool forceDontChmod,
+    const PosixStat & parentSt)
 {
     checkInterrupt();
-#ifdef __FreeBSD__
-    // In case of emergency (unmount fails for some reason) not recurse into mountpoints.
-    // This prevents us from tearing up the nullfs-mounted nix store.
-    if (mountedPaths.find(path) != mountedPaths.end()) {
-        return;
-    }
-#endif
-
-    auto name = OsFilename::fromPathThrowing(path.filename());
 
     auto st_ = maybeFstatat(parentfd, OsCanonPath{name});
     if (!st_)
@@ -227,29 +206,35 @@ static void _deletePath(
             try {
                 unix::fchmodatTryNoFollow(parentfd, OsCanonPath{name}, st.st_mode | PERM_MASK);
             } catch (SysError & e) {
-                e.addTrace({}, "while making directory %1% accessible for deletion", PathFmt(path));
+                e.addTrace(
+                    {},
+                    "while making directory %1% accessible for deletion",
+                    PathFmt(descriptorToPath(parentfd) / name.path()));
                 if (e.errNo == EOPNOTSUPP)
-                    e.addTrace({}, "%1% is now a symlink, expected directory", PathFmt(path));
+                    e.addTrace(
+                        {},
+                        "%1% is now a symlink, expected directory",
+                        PathFmt(descriptorToPath(parentfd) / name.path()));
                 throw;
             }
 
         int fd = openat(parentfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd == -1)
-            throw SysError("opening directory %1%", PathFmt(path));
+            throw SysError("opening directory %1%", PathFmt(descriptorToPath(parentfd) / name.path()));
         AutoCloseDir dir(fdopendir(fd));
         if (!dir)
-            throw SysError("opening directory %1%", PathFmt(path));
+            throw SysError("opening directory %1%", PathFmt(descriptorToPath(parentfd) / name.path()));
 
         struct dirent * dirent;
         while (errno = 0, dirent = readdir(dir.get())) { /* sic */
             checkInterrupt();
             std::string childName = dirent->d_name;
-            if (childName == "." || childName == "..")
+            if (childName == "." || childName == ".." || st.st_dev != parentSt.st_dev)
                 continue;
-            _deletePath(dirfd(dir.get()), path / childName, bytesFreed, ex, forceDontChmod MOUNTEDPATHS_ARG);
+            _deletePath(dirfd(dir.get()), OsFilename::fromPathAsserting(childName), bytesFreed, ex, forceDontChmod, st);
         }
         if (errno)
-            throw SysError("reading directory %1%", PathFmt(path));
+            throw SysError("reading directory %1%", PathFmt(descriptorToPath(parentfd) / name.path()));
     }
 
     int flags = S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0;
@@ -257,7 +242,7 @@ static void _deletePath(
         if (errno == ENOENT)
             return;
         try {
-            throw SysError("cannot unlink %1%", PathFmt(path));
+            throw SysError("cannot unlink %1%", PathFmt(descriptorToPath(parentfd) / name.path()));
         } catch (...) {
             if (!ex)
                 ex = std::current_exception();
@@ -267,7 +252,7 @@ static void _deletePath(
     }
 }
 
-static void _deletePath(const std::filesystem::path & path, uint64_t & bytesFreed MOUNTEDPATHS_PARAM)
+static void _deletePath(const std::filesystem::path & path, uint64_t & bytesFreed)
 {
     assert(path.is_absolute());
     auto parentDirPath = path.parent_path();
@@ -304,7 +289,8 @@ static void _deletePath(const std::filesystem::path & path, uint64_t & bytesFree
         forceDontChmod = caps[CAP_TO_INDEX(CAP_DAC_OVERRIDE)].effective & CAP_TO_MASK(CAP_DAC_OVERRIDE);
 #endif
 
-    _deletePath(dirfd.get(), path, bytesFreed, ex, forceDontChmod MOUNTEDPATHS_ARG);
+    auto st = nix::fstat(dirfd.get());
+    _deletePath(dirfd.get(), OsFilename::fromPathAsserting(path.filename()), bytesFreed, ex, forceDontChmod, st);
 
     if (ex)
         std::rethrow_exception(ex);
@@ -319,19 +305,7 @@ void deletePath(const std::filesystem::path & path)
 void deletePath(const std::filesystem::path & path, uint64_t & bytesFreed)
 {
     bytesFreed = 0;
-#ifdef __FreeBSD__
-    std::set<std::filesystem::path> mountedPaths;
-    struct statfs * mntbuf;
-    int count;
-    if ((count = getmntinfo(&mntbuf, MNT_WAIT)) < 0) {
-        throw SysError("getmntinfo");
-    }
-
-    for (int i = 0; i < count; i++) {
-        mountedPaths.emplace(mntbuf[i].f_mntonname);
-    }
-#endif
-    _deletePath(path, bytesFreed MOUNTEDPATHS_ARG);
+    _deletePath(path, bytesFreed);
 }
 
 void chown(const std::filesystem::path & path, uid_t owner, gid_t group)
