@@ -397,6 +397,11 @@ std::optional<PosixStat> maybeFstatat(Descriptor dirFd, const std::filesystem::p
     return st;
 }
 
+bool pathExistsAt(Descriptor dirfd, const std::filesystem::path & path)
+{
+    return maybeFstatat(dirfd, path).has_value();
+}
+
 static void _deletePath(
     Descriptor parentfd,
     const OsFilename & name,

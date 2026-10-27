@@ -168,6 +168,11 @@ PosixStat fstat(Descriptor fd);
 std::optional<PosixStat> maybeFstatat(Descriptor dirFd, const std::filesystem::path & path);
 
 /**
+ * @return true iff the given path exists.
+ */
+bool pathExistsAt(Descriptor dirfd, const std::filesystem::path & path);
+
+/**
  * Get status of a file relative to a directory file descriptor.
  *
  * @param dirFd Directory file descriptor
