@@ -169,7 +169,7 @@ static void _deletePath(
 {
     checkInterrupt();
 
-    auto st_ = maybeFstatat(parentfd, OsCanonPath{name});
+    auto st_ = maybeFstatat(parentfd, name.path());
     if (!st_)
         return;
     auto & st = *st_;

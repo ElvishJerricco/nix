@@ -162,9 +162,9 @@ PosixStat fstat(Descriptor fd);
  * @return nullopt if the path does not exist.
  * @throws SystemError on other I/O errors.
  *
- * @pre `path` must be relative (not absolute) and non-empty.
+ * @pre `path` must be non-empty.
  */
-std::optional<PosixStat> maybeFstatat(Descriptor dirFd, const OsCanonPath & path);
+std::optional<PosixStat> maybeFstatat(Descriptor dirFd, const std::filesystem::path & path);
 
 /**
  * Get status of a file relative to a directory file descriptor.
@@ -174,9 +174,9 @@ std::optional<PosixStat> maybeFstatat(Descriptor dirFd, const OsCanonPath & path
  *
  * @throws SystemError if the path does not exist or on other I/O errors.
  *
- * @pre `path` must be relative (not absolute) and non-empty.
+ * @pre `path` must be non-empty.
  */
-PosixStat fstatat(Descriptor dirFd, const OsCanonPath & path);
+PosixStat fstatat(Descriptor dirFd, const std::filesystem::path & path);
 
 /**
  * Open a file relative to @p dirFd, ensuring the path stays beneath

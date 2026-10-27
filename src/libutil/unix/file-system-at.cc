@@ -193,7 +193,7 @@ static Result<AutoCloseFD, NativeError> openFileEnsureBeneathNoSymlinksIterative
                 /* Does not follow final symlink. We know `component` is a
                    single component so we don't have to worry about intermediate
                    symlinks either. */
-                if (auto st = maybeFstatat(getParentFd(), component); st && S_ISLNK(st->st_mode))
+                if (auto st = maybeFstatat(getParentFd(), component.path()); st && S_ISLNK(st->st_mode))
                     throw SymlinkNotAllowed(currentRelPath);
             } else if (err == NIX_ERR_OPEN_SYMLINK) {
                 throw SymlinkNotAllowed(currentRelPath);
@@ -223,7 +223,7 @@ static Result<AutoCloseFD, NativeError> openFileEnsureBeneathNoSymlinksIterative
            disambiguate — only on the error path, so the common
            successful-directory-open case pays no extra syscall. */
         if (err == ENOTDIR) {
-            if (auto st = maybeFstatat(getParentFd(), lastComponent); st && S_ISLNK(st->st_mode))
+            if (auto st = maybeFstatat(getParentFd(), lastComponent.path()); st && S_ISLNK(st->st_mode))
                 throw SymlinkNotAllowed(path);
         }
         return outcome::failure(err);
@@ -370,24 +370,24 @@ PosixStat fstat(Descriptor fd)
     return st;
 }
 
-PosixStat fstatat(Descriptor dirFd, const OsCanonPath & path)
+PosixStat fstatat(Descriptor dirFd, const std::filesystem::path & path)
 {
     assert(!path.empty());
     PosixStat st;
     if (::fstatat(dirFd, path.c_str(), &st, AT_SYMLINK_NOFOLLOW)) {
-        throw SysError([&] { return HintFmt("getting status of %s", PathFmt(descriptorToPath(dirFd) / path.path())); });
+        throw SysError([&] { return HintFmt("getting status of %s", PathFmt(descriptorToPath(dirFd) / path)); });
     }
     return st;
 }
 
-std::optional<PosixStat> maybeFstatat(Descriptor dirFd, const OsCanonPath & path)
+std::optional<PosixStat> maybeFstatat(Descriptor dirFd, const std::filesystem::path & path)
 {
     assert(!path.empty());
     PosixStat st;
     if (::fstatat(dirFd, path.c_str(), &st, AT_SYMLINK_NOFOLLOW)) {
         if (errno == ENOENT || errno == ENOTDIR)
             return std::nullopt;
-        throw SysError([&] { return HintFmt("getting status of %s", PathFmt(descriptorToPath(dirFd) / path.path())); });
+        throw SysError([&] { return HintFmt("getting status of %s", PathFmt(descriptorToPath(dirFd) / path)); });
     }
     return st;
 }

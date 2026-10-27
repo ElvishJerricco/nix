@@ -573,7 +573,7 @@ std::optional<SourceAccessor::Stat> PosixDirectorySourceAccessor::maybeLstat(con
         if (parentFd == INVALID_DESCRIPTOR)
             return std::nullopt;
 
-        auto maybeSt = maybeFstatat(parentFd, osBaseNameOf(path));
+        auto maybeSt = maybeFstatat(parentFd, osBaseNameOf(path).path());
         if (!maybeSt)
             return std::nullopt;
         st = std::move(*maybeSt);
@@ -977,7 +977,7 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
             /* On Windows we already have the symlink's own status, from the
                handle to the symlink itself. */
 #ifndef _WIN32
-            auto st = fstatat(parentFd.get(), relPath);
+            auto st = fstatat(parentFd.get(), relPath.path());
 #endif
             mtime = st.st_mtime;
         }
