@@ -341,11 +341,15 @@ Result<AutoCloseFD, NativeError> reopenDirectory(Descriptor dirFd)
     return outcome::success(std::move(fd));
 }
 
-Result<AutoCloseFD, NativeError> openDirectoryAt(Descriptor dirFd, const OsCanonPath & path)
+Result<AutoCloseFD, NativeError>
+openDirectoryAt(Descriptor dirFd, const std::filesystem::path & path, FinalSymlink finalSymlink)
 {
     assert(!path.empty());
     // Use O_NOFOLLOW to avoid following symlinks - if path is a symlink, this will fail with ENOTDIR
-    AutoCloseFD fd = ::openat(dirFd, path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    AutoCloseFD fd = ::openat(
+        dirFd,
+        path.c_str(),
+        O_RDONLY | O_DIRECTORY | O_CLOEXEC | (finalSymlink == FinalSymlink::Follow ? 0 : O_NOFOLLOW));
     if (!fd)
         return outcome::failure(errno);
     return outcome::success(std::move(fd));

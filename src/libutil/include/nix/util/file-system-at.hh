@@ -99,7 +99,8 @@ void createUnknownSymlinkAt(Descriptor dirFd, const OsCanonPath & path, const Os
  *
  * @note Does not follow symlinks - if path is a symlink, will fail to open.
  */
-Result<AutoCloseFD, NativeError> openDirectoryAt(Descriptor dirFd, const OsCanonPath & path);
+Result<AutoCloseFD, NativeError> openDirectoryAt(
+    Descriptor dirFd, const std::filesystem::path & path, FinalSymlink finalSymlink = FinalSymlink::DontFollow);
 
 /**
  * Open a fresh handle to the directory @p dirFd refers to.
