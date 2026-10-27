@@ -261,6 +261,20 @@ void deletePathAt(Descriptor dirfd, const std::filesystem::path & path);
 void deletePathAt(Descriptor dirfd, const std::filesystem::path & path, uint64_t & bytesFreed);
 
 /**
+ * Opens the parent directory of a path, throwing an error if it is
+ * writable to other users. This ensures safe path ownership of the
+ * returned filename relative to the returned directory FD, meaning
+ * other users cannot change which file the path refers to. Note: That
+ * file may still be writable to other users, or it may be a symlink
+ * pointing somewhere without safe path ownership.
+ *
+ * @pre If @param beneath is true, @param path.parent_path() must be
+ * convertible to @ref OsCanonPath.
+ */
+std::pair<AutoCloseFD, OsFilename>
+safeParentDirectory(Descriptor dirFd, const std::filesystem::path & path, bool beneath = false);
+
+/**
  * @brief Move/rename path 'src' to 'dst'.
  *
  * Temporarily makes 'src' writable if it's a directory and we're not root (to

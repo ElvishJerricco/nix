@@ -502,6 +502,12 @@ public:
 
     std::unique_ptr<ScratchDir> scratchStoreDir() override;
 
+    std::map<std::string, ValidPathInfo> addToStoreFromFS(
+        std::map<std::string, ScratchPathInfo> scratchPaths,
+        RepairFlag repair,
+        std::function<std::map<std::string, ValidPathInfo>(
+            const std::map<std::string, std::pair<HashResult, std::optional<ContentAddress>>> &)> getInfos) override;
+
 private:
 
     /**
@@ -566,6 +572,12 @@ private:
     /* Only used for createTempDirInStore. */
     friend class DerivationBuilderImpl;
 };
+
+void replaceValidPathAt(
+    Descriptor storeFd,
+    const std::filesystem::path & storePath,
+    Descriptor tmpFd,
+    const std::filesystem::path & tmpPath);
 
 std::unique_ptr<RestoreSinkHooks> makeOptimisingRestoreHooks(std::shared_ptr<LocalStore> store, RepairFlag repair);
 

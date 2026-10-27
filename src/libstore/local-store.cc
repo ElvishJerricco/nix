@@ -1,7 +1,11 @@
 #include "nix/store/local-store.hh"
 #include "nix/store/build.hh"
+#include "nix/store/content-address.hh"
 #include "nix/store/globals.hh"
 #include "nix/store/path-references.hh"
+#include "nix/util/file-content-address.hh"
+#include "nix/util/file-system-at.hh"
+#include "nix/util/file-system.hh"
 #include "nix/util/git.hh"
 #include "nix/util/archive.hh"
 #include "nix/store/pathlocks.hh"
@@ -10,12 +14,14 @@
 #include "nix/store/realisation.hh"
 #include "nix/store/references.hh"
 #include "nix/util/callback.hh"
+#include "nix/util/hash.hh"
 #include "nix/util/topo-sort.hh"
 #include "nix/util/compression.hh"
 #include "nix/util/signals.hh"
 #include "nix/store/posix-fs-canonicalise.hh"
 #include "nix/util/source-accessor.hh"
 #include "nix/store/keys.hh"
+#include "nix/util/types.hh"
 #include "nix/util/users.hh"
 #include "nix/store/store-registration.hh"
 #include "nix/util/system-error.hh"
@@ -24,6 +30,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include <dirent.h>
 #include <memory>
 #include <new>
 #include <sys/types.h>
@@ -1835,16 +1842,87 @@ LocalStore::directWriteAccess(const StorePathSet & paths, const std::string & wa
     }
 }
 
+struct LocalFreezer : BuildingStore::Freezer
+{
+    // only used to check we really are from the right store
+    std::shared_ptr<LocalStore> store;
+
+    bool finished = false;
+    std::shared_ptr<InodesSeen> inodesSeen;
+    AutoCloseFD rootParentFd;
+    OsFilename rootFilename;
+    std::filesystem::path rootParentPath;
+#ifndef _WIN32
+    std::optional<std::pair<uid_t, uid_t>> uidRange;
+#endif
+
+    std::vector<std::shared_ptr<RestoreSinkHooks>> hooks;
+    Sink * headSink = nullptr;
+    std::vector<std::unique_ptr<TeeSink>> teeSinks;
+
+    LocalFreezer(
+        std::shared_ptr<LocalStore> store,
+        std::shared_ptr<InodesSeen> inodesSeen,
+        AutoCloseFD parentFd,
+        OsFilename filename,
+        std::filesystem::path parentPath
+#ifndef _WIN32
+        ,
+        std::optional<std::pair<uid_t, uid_t>> uidRange
+#endif
+        )
+        : store(std::move(store))
+        , inodesSeen(std::move(inodesSeen))
+        , rootParentFd(std::move(parentFd))
+        , rootFilename(std::move(filename))
+        , rootParentPath(std::move(parentPath))
+#ifndef _WIN32
+        , uidRange(std::move(uidRange))
+#endif
+    {};
+
+    void addHooks(std::shared_ptr<RestoreSinkHooks> hooks) override
+    {
+        assert(!finished);
+        this->hooks.emplace_back(hooks);
+    };
+
+    void addSink(Sink & sink) override
+    {
+        assert(!finished);
+        if (!headSink) {
+            headSink = &sink;
+        } else {
+            headSink = teeSinks.emplace_back(std::make_unique<TeeSink>(sink, *headSink)).get();
+        }
+    };
+
+    void loop(Descriptor parentFd, const OsFilename & filename);
+
+    std::pair<std::unique_ptr<BuildingStore::ScratchDir>, OsFilename> execute() override;
+};
+
 struct LocalScratchDir : BuildingStore::ScratchDir
 {
+    // only used to check that freezers are from the right store
+    std::shared_ptr<LocalStore> store;
+
     AutoCloseFD fd_;
     AutoDelete del;
     std::filesystem::path path_;
+    std::shared_ptr<InodesSeen> inodesSeen;
 
-    LocalScratchDir(AutoCloseFD fd, AutoDelete del, std::filesystem::path path)
-        : fd_(std::move(fd))
+    LocalScratchDir(
+        std::shared_ptr<LocalStore> store,
+        AutoCloseFD fd,
+        AutoDelete del,
+        std::filesystem::path path,
+        std::shared_ptr<InodesSeen> inodesSeen)
+        : store(std::move(store))
+        , fd_(std::move(fd))
         , del(std::move(del))
-        , path_(std::move(path)) {};
+        , path_(std::move(path))
+        , inodesSeen(std::move(inodesSeen)) {};
 
     ~LocalScratchDir();
 
@@ -1852,16 +1930,409 @@ struct LocalScratchDir : BuildingStore::ScratchDir
     {
         return fd_;
     };
+
+    std::unique_ptr<BuildingStore::Freezer> freeze(
+        const OsCanonPath &
+#ifndef _WIN32
+        ,
+        std::optional<std::pair<uid_t, uid_t>>
+#endif
+        ) override;
 };
 
+void LocalFreezer::loop(Descriptor parentFd, const OsFilename & filename)
+{
+    checkInterrupt();
+
+#ifdef __APPLE__
+    {
+        auto fd = AutoCloseFD{::openat(parentFd, filename.c_str(), O_RDONLY | O_SYMLINK | O_CLOEXEC)};
+        if (!fd) {
+            throw SysError("opening %s", PathFmt(descriptorToPath(parentFd) / filename.path()));
+        }
+        /* Remove flags, in particular UF_IMMUTABLE which would prevent
+           the file from being garbage-collected. FIXME: Use
+           setattrlist() to remove other attributes as well. */
+        if (fchflags(fd.get(), 0)) {
+            if (errno != ENOTSUP) {
+                throw SysError("clearing flags of path '%s'", PathFmt(descriptorToPath(fd.get())));
+            }
+        }
+    }
+#endif
+
+    PosixStat st = fstatat(parentFd, filename.path());
+
+    /* Really make sure that the path is of a supported type. */
+    if (!(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)))
+        throw Error("file %1% has an unsupported type", PathFmt(descriptorToPath(parentFd) / filename.path()));
+
+#ifndef _WIN32
+    /* Fail if the file is not owned by the build user.  This prevents
+       us from messing up the ownership/permissions of files
+       hard-linked into the output (e.g. "ln /etc/shadow $out/foo").
+       However, ignore files that we chown'ed ourselves previously to
+       ensure that we don't fail on hard links within the same build
+       (i.e. "touch $out/foo; ln $out/foo $out/bar"). */
+    if (uidRange && (st.st_uid < uidRange->first || st.st_uid > uidRange->second)) {
+        if (!inodesSeen->count(Inode(st.st_dev, st.st_ino)))
+            throw BuildError(
+                BuildResult::Failure::OutputRejected,
+                "invalid ownership on file %1%",
+                PathFmt(descriptorToPath(parentFd) / filename.path()));
+    } else {
+        inodesSeen->insert(Inode(st.st_dev, st.st_ino));
+        /* Change ownership to the current uid. */
+        if (unix::takeFile(parentFd, filename, (st.st_mode & 0755) | S_IWUSR)) {
+            st = nix::fstatat(parentFd, filename.path());
+            inodesSeen->insert(Inode(st.st_dev, st.st_ino));
+        }
+    }
+#endif
+
+    if (S_ISREG(st.st_mode))
+        for (auto & hook : hooks)
+            hook->regularFileCreated(parentFd, filename, st.st_mode & S_IXUSR);
+
+    if (S_ISLNK(st.st_mode))
+        for (auto & hook : hooks)
+            hook->symlinkCreated(parentFd, filename);
+
+    if (S_ISDIR(st.st_mode)) {
+        for (auto & hook : hooks)
+            hook->directoryStart(parentFd, filename);
+
+        AutoCloseFD fd = AutoCloseFD{::openat(parentFd, filename.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)};
+        if (!fd)
+            throw SysError("opening directory %s", PathFmt(descriptorToPath(parentFd) / filename.path()));
+        auto rawfd = fd.get();
+        AutoCloseDir dir(::fdopendir(rawfd));
+        if (!dir)
+            throw SysError("reading directory '%s'", PathFmt(descriptorToPath(fd.get())));
+        fd.release();
+        const ::dirent * dirent = nullptr;
+        /* Process files in NAR order */
+        std::set<OsFilename> entries;
+        while (errno = 0, dirent = ::readdir(dir.get())) {
+            checkInterrupt();
+            std::string_view name(dirent->d_name);
+            if (name == "." || name == "..")
+                continue;
+            entries.insert(OsFilename::fromPathAsserting(dirent->d_name));
+        }
+        for (auto name : entries)
+            loop(rawfd, name);
+
+        for (auto & hook : hooks)
+            hook->directoryDone(parentFd, filename);
+    }
+}
+
+std::pair<std::unique_ptr<BuildingStore::ScratchDir>, OsFilename> LocalFreezer::execute()
+{
+    assert(!finished);
+    if (headSink)
+        addHooks(narHooks(*headSink));
+    loop(rootParentFd.get(), rootFilename);
+    finished = true;
+#ifndef _WIN32
+    uidRange.reset();
+#endif
+    hooks.clear();
+    headSink = nullptr;
+    teeSinks.clear();
+    return {
+        std::make_unique<LocalScratchDir>(
+            std::move(store), std::move(rootParentFd), AutoDelete(), rootParentPath, std::move(inodesSeen)),
+        std::move(rootFilename)};
+}
+
 LocalScratchDir::~LocalScratchDir() = default;
+
+std::unique_ptr<BuildingStore::Freezer> LocalScratchDir::freeze(
+    const OsCanonPath & relPath
+#ifndef _WIN32
+    ,
+    std::optional<std::pair<uid_t, uid_t>> uidRange
+#endif
+)
+{
+    /* Safe path ownership: As long as we check the permissions of the
+       immediate parent directory, and henceforth only refer to the
+       child relative to that parent, we are safe from any TOCTOU. The
+       freezer will own this parent / child pair, and the caller must
+       henceforth refer to the frozen files via that pair returned by
+       Freezer::execute() */
+    auto [parentFd, filename] = safeParentDirectory(fd().get(), relPath.path(), true);
+
+    return std::make_unique<LocalFreezer>(
+        store,
+        inodesSeen,
+        std::move(parentFd),
+        filename,
+        path_ / relPath.parent()->path()
+#ifndef _WIN32
+            ,
+        uidRange
+#endif
+    );
+}
 
 std::unique_ptr<BuildingStore::ScratchDir> LocalStore::scratchStoreDir()
 {
     auto [path, fd] = createTempDirInStore();
     AutoDelete del(path);
 
-    return std::make_unique<LocalScratchDir>(std::move(fd), std::move(del), std::move(path));
+    return std::make_unique<LocalScratchDir>(
+        std::dynamic_pointer_cast<LocalStore>(shared_from_this()),
+        std::move(fd),
+        std::move(del),
+        std::move(path),
+        std::make_shared<InodesSeen>());
+}
+
+void replaceValidPathAt(
+    Descriptor storeFd,
+    const std::filesystem::path & storePath,
+    Descriptor tmpFd,
+    const std::filesystem::path & tmpPath)
+{
+    /* We can't atomically replace storePath (the original) with
+       tmpPath (the replacement), so we have to move it out of the
+       way first.  We'd better not be interrupted here, because if
+       we're repairing (say) Glibc, we end up with a broken system. */
+    std::filesystem::path oldPath;
+
+    if (pathExistsAt(storeFd, storePath)) {
+        // why do we loop here?
+        // although makeTempPath should be unique, we can't
+        // guarantee that.
+        do {
+            oldPath = makeTempPath(storePath.parent_path(), ".old");
+            // store paths are often directories so we can't just unlink() it
+            // let's make sure the path doesn't exist before we try to use it
+        } while (pathExistsAt(storeFd, oldPath));
+        movePathAt(storeFd, storePath, storeFd, oldPath);
+    }
+    try {
+        movePathAt(tmpFd, tmpPath, storeFd, storePath);
+    } catch (...) {
+        try {
+            // attempt to recover
+            if (!oldPath.empty())
+                movePathAt(storeFd, oldPath, storeFd, storePath);
+        } catch (...) {
+            ignoreExceptionExceptInterrupt();
+        }
+        throw;
+    }
+    if (!oldPath.empty())
+        deletePathAt(storeFd, oldPath);
+}
+
+using AlternateHashCallback = std::function<Hash(ref<SourceAccessor>)>;
+
+static std::variant<AlternateHashCallback, std::unique_ptr<AbstractHashSink>>
+cathings(const ContentAddressMethod & method, const HashAlgorithm & algo, std::optional<std::string_view> maskedPart)
+{
+    auto mkCASink = [](auto & maskedPart, auto & algo) -> std::unique_ptr<AbstractHashSink> {
+        if (maskedPart)
+            return std::make_unique<MaskedHashSink>(algo, std::string(*maskedPart));
+        else
+            return std::make_unique<HashSink>(algo);
+    };
+
+    switch (method.getFileIngestionMethod()) {
+    case FileIngestionMethod::Flat: {
+        return [=](auto accessor) -> Hash {
+            auto flatCASink = mkCASink(maskedPart, algo);
+            accessor->readFile(CanonPath::root, *flatCASink);
+            return flatCASink->finish().hash;
+        };
+    }
+    case FileIngestionMethod::NixArchive: {
+        if (maskedPart || algo != HashAlgorithm::SHA256)
+            return mkCASink(maskedPart, algo);
+        // nullptr means we want to do the same hash as the nar hash
+        return static_cast<std::unique_ptr<AbstractHashSink>>(nullptr);
+    }
+    case FileIngestionMethod::Git:
+        return [&](auto accessor) -> Hash { return git::dumpHash(algo, SourcePath{accessor, CanonPath::root}).hash; };
+    }
+    assert(false);
+}
+
+std::map<std::string, ValidPathInfo> LocalStore::addToStoreFromFS(
+    std::map<std::string, ScratchPathInfo> scratchPaths,
+    RepairFlag repair,
+    std::function<std::map<std::string, ValidPathInfo>(
+        const std::map<std::string, std::pair<HashResult, std::optional<ContentAddress>>> &)> getInfos)
+{
+    std::map<std::string, std::pair<HashResult, std::optional<ContentAddress>>> hashes;
+    std::map<std::string, std::pair<std::unique_ptr<ScratchDir>, OsFilename>> files;
+    for (auto & [name, scratch] : scratchPaths) {
+        if (auto localFreezer = dynamic_cast<LocalFreezer *>(&scratch.freezer);
+            !localFreezer || localFreezer->store != shared_from_this())
+            throw Error("Refusing to add files prepared for another store.");
+
+        HashSink narHashSink(HashAlgorithm::SHA256);
+        scratch.freezer.addSink(narHashSink);
+
+        auto caHashV = scratch.caDetails.transform(
+            [&](auto & cd) -> std::pair<
+                               ContentAddressMethod,
+                               std::variant<AlternateHashCallback, std::unique_ptr<AbstractHashSink>>> {
+                return {cd.first, cathings(cd.first, cd.second, scratch.maskedPart)};
+            });
+
+        if (caHashV)
+            if (auto s = std::get_if<1>(&caHashV->second); s && *s)
+                scratch.freezer.addSink(**s);
+
+        scratch.freezer.addHooks(
+            makeCanonicalisingRestoreHooks(NIX_WHEN_SUPPORT_ACLS2(config->getLocalSettings().ignoredAcls)));
+        if (getLocalSettings().autoOptimiseStore)
+            scratch.freezer.addHooks(
+                makeOptimisingRestoreHooks(std::dynamic_pointer_cast<LocalStore>(shared_from_this()), repair));
+        auto [parent, filename] = scratch.freezer.execute();
+
+        auto narHash = narHashSink.finish();
+        auto caHash = caHashV.transform([&](auto & c) {
+            return ContentAddress{
+                .method = c.first,
+                .hash = std::visit(
+                    overloaded{
+                        [&](const AlternateHashCallback & cb) -> Hash {
+                            /* This means we need to do another traversal,
+                               unfortunately, because the hashing scheme
+                               does not use the NAR format. Should just be
+                               one file for FileIngestionMethod::Flat, but
+                               a whole tree for FileIngestionMethod::Git */
+                            return cb(makeFSSourceAccessorAt(parent->fd().get(), filename.path()));
+                        },
+                        [&](const std::unique_ptr<AbstractHashSink> & s) -> Hash {
+                            return s ? s->finish().hash : narHash.hash;
+                        }},
+                    c.second)};
+        });
+
+        hashes.insert_or_assign(name, std::make_pair(narHash, caHash));
+        files.insert_or_assign(name, std::make_pair(std::move(parent), filename));
+    }
+
+    auto infos = getInfos(hashes);
+
+    /* Note: `infos` might have fewer elements than we started with,
+       if the caller decided they don't want to register things. */
+    StorePathSet seen;
+    std::map<StorePath, std::pair<std::string, ValidPathInfo>> toSort;
+    for (auto & [name, info] : infos) {
+        if (!hashes.contains(name))
+            throw Error("importing invalid name '%s'", name);
+        if (seen.contains(info.path))
+            throw Error("repeated store path %s while importing '%s'", PathFmt(printStorePath(info.path)), name);
+        seen.insert(info.path);
+        toSort.insert_or_assign(info.path, std::make_pair(name, info));
+
+        auto optHash = get(hashes, name);
+        assert(optHash);
+        auto hash = *optHash;
+
+        /* We trust the caller for the name, references, and
+           signatures, but not for the hashes that must be consistent
+           in the store. */
+        if (info.narHash != hash.first.hash)
+            throw Error(
+                "hash mismatch importing '%s';\n  specified: %s\n  got:       %s",
+                name,
+                info.narHash.to_string(HashFormat::SRI, true),
+                hash.first.hash.to_string(HashFormat::SRI, true));
+        if (info.narSize != hash.first.numBytesDigested)
+            throw Error(
+                "size mismatch importing '%s';\n  specified: %s\n  got:       %s",
+                name,
+                info.narSize,
+                hash.first.numBytesDigested);
+        if (info.ca != hash.second)
+            throw Error(
+                "ca hash mismatch importing '%s';\n  specified: %s\n  got:       %s",
+                name,
+                info.ca.transform([](auto & hash) { return hash.render(); }).value_or("(null)"),
+                hash.second.transform([](auto & hash) { return hash.render(); }).value_or("(null)"));
+        if (hash.second) {
+            auto optScratch = get(scratchPaths, name);
+            assert(optScratch);
+            auto scratch = *optScratch;
+
+            StoreReferences references;
+            for (auto ref : info.references) {
+                if (ref == info.path)
+                    references.self = true;
+                else
+                    references.others.insert(ref);
+            }
+
+            auto path = makeFixedOutputPathFromCA(
+                info.path.name(),
+                ContentAddressWithReferences::fromParts(hash.second->method, hash.second->hash, references));
+            if (info.path != path)
+                throw Error(
+                    "inconsistent store path importing '%s';\n  specified: %s\n  got:       %s",
+                    name,
+                    printStorePath(info.path),
+                    printStorePath(path));
+
+            if (scratch.maskedPart && scratch.maskedPart != path.hashPart())
+                throw Error(
+                    "inconsistent masking importing '%s';\n  specified: %s\n  got:       %s",
+                    name,
+                    *scratch.maskedPart,
+                    path.hashPart());
+        }
+    }
+
+    const auto topoSortResult = topoSort(seen, [&](const StorePath & path) -> StorePathSet {
+        auto info = get(toSort, path);
+        return info ? info->second.references : StorePathSet();
+    });
+
+    auto sortedPaths = std::visit(
+        overloaded{
+            [&](Cycle<StorePath> cycle) -> std::vector<StorePath> {
+                throw BuildError(
+                    BuildResult::Failure::OutputRejected,
+                    "cycle detected in the references of '%s' from '%s'",
+                    printStorePath(cycle.path),
+                    printStorePath(cycle.parent));
+            },
+            [](std::vector<StorePath> paths) { return paths; }},
+        topoSortResult);
+
+    std::map<std::string, ValidPathInfo> outInfos;
+    for (auto & path : sortedPaths | std::views::reverse) {
+        const auto & pair = get(toSort, path);
+        assert(pair);
+        auto & [name, info] = *pair;
+
+        const auto & optFile = get(files, name);
+        assert(optFile);
+        auto & [dir, filename] = *optFile;
+
+        if (repair || !isValidPath(info.path)) {
+            PathLocks outputLock;
+            auto realPath = toRealPath(info.path);
+            outputLock.lockPaths({realPath}, fmt("waiting for lock on %s", PathFmt(printStorePath(info.path))));
+            if (repair || !isValidPath(info.path)) {
+                replaceValidPathAt(AT_FDCWD, toRealPath(info.path), dir->fd().get(), filename.path());
+                registerValidPath(info);
+                outInfos.insert_or_assign(name, info);
+                continue;
+            }
+        }
+        outInfos.insert_or_assign(name, *queryPathInfo(path));
+    }
+
+    return outInfos;
 }
 
 static RegisterStoreImplementation<LocalStore::Config> regLocalStore;

@@ -674,21 +674,27 @@ void deletePathAt(Descriptor dirfd, const std::filesystem::path & path)
     deletePathAt(dirfd, path, dummy);
 }
 
-static std::pair<AutoCloseFD, OsFilename> safeParentDirectory(Descriptor dirFd, const std::filesystem::path & path)
+std::pair<AutoCloseFD, OsFilename>
+safeParentDirectory(Descriptor dirFd, const std::filesystem::path & path, bool beneath)
 {
     assert(path != path.parent_path());
     auto parent = path.parent_path();
     auto child = OsFilename::fromPathAsserting(path.filename());
 
-    AutoCloseFD parentFd;
-    if (!parent.empty())
-        parentFd = valueOr(
-            openDirectoryAt(dirFd, parent),
-            NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening directory %s", PathFmt(descriptorToPath(dirFd) / parent)));
-    else
-        parentFd = valueOr(
-            openDirectoryAt(dirFd, "."),
-            NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening directory %s", PathFmt(descriptorToPath(dirFd))));
+    auto parentFdResult = [&]() {
+        if (!parent.empty()) {
+            if (beneath) {
+                return openFileEnsureBeneathNoSymlinks(
+                    dirFd, OsCanonPath::fromPathAsserting(parent), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+            } else {
+                return openDirectoryAt(dirFd, parent);
+            }
+        } else
+            return openDirectoryAt(dirFd, ".");
+    }();
+    AutoCloseFD parentFd = valueOr(
+        std::move(parentFdResult),
+        NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening directory %s", PathFmt(descriptorToPath(dirFd) / parent)));
 
     PosixStat st = fstat(parentFd.get());
     if (st.st_uid != geteuid())

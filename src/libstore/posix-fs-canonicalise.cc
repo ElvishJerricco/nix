@@ -208,10 +208,12 @@ void canonicaliseTimestampAndPermissions(Descriptor parentFd, const OsFilename &
     setStoreWriteTime(parentFd, name);
 }
 
-/* These hooks are supposed to be used only for freshly created files, not
-   something we get from the builder output -- that needs additional validation.
-   Use this for creating store objects with canonicalised permissions in a
-   single restorePath pass. */ // todo this comment
+/* These hooks do NOT ensure that files are exclusively
+   controlled. They only canonicalise permissions and
+   timestamps. Other users may still have writable file descriptors
+   open for the canonicalised files after their permissions have been
+   changed. Use things like ScratchDir::freeze or takeFile for
+   that. */
 class CanonicalisingRestoreHooks : public RestoreSinkHooks
 {
 #if NIX_SUPPORT_ACL

@@ -73,45 +73,6 @@ static void handleDiffHook(
     }
 }
 
-static void replaceValidPathAt(
-    Descriptor storeFd,
-    const std::filesystem::path & storePath,
-    Descriptor tmpFd,
-    const std::filesystem::path & tmpPath)
-{
-    /* We can't atomically replace storePath (the original) with
-       tmpPath (the replacement), so we have to move it out of the
-       way first.  We'd better not be interrupted here, because if
-       we're repairing (say) Glibc, we end up with a broken system. */
-    std::filesystem::path oldPath;
-
-    if (pathExistsAt(storeFd, storePath)) {
-        // why do we loop here?
-        // although makeTempPath should be unique, we can't
-        // guarantee that.
-        do {
-            oldPath = makeTempPath(storePath.parent_path(), ".old");
-            // store paths are often directories so we can't just unlink() it
-            // let's make sure the path doesn't exist before we try to use it
-        } while (pathExistsAt(storeFd, oldPath));
-        movePathAt(storeFd, storePath, storeFd, oldPath);
-    }
-    try {
-        movePathAt(tmpFd, tmpPath, storeFd, storePath);
-    } catch (...) {
-        try {
-            // attempt to recover
-            if (!oldPath.empty())
-                movePathAt(storeFd, oldPath, storeFd, storePath);
-        } catch (...) {
-            ignoreExceptionExceptInterrupt();
-        }
-        throw;
-    }
-    if (!oldPath.empty())
-        deletePathAt(storeFd, oldPath);
-}
-
 static void replaceValidPath(const std::filesystem::path & storePath, const std::filesystem::path & tmpPath)
 {
     replaceValidPathAt(AT_FDCWD, storePath, AT_FDCWD, tmpPath);
