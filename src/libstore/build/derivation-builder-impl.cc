@@ -7,12 +7,15 @@
 #include "nix/store/restricted-store.hh"
 #include "nix/util/archive.hh"
 #include "nix/util/file-content-address.hh"
+#include "nix/util/file-system-at.hh"
 #include "nix/util/file-system.hh"
 #include "nix/util/git.hh"
 #include "nix/util/processes.hh"
 #include "nix/util/source-accessor.hh"
 #include "nix/util/topo-sort.hh"
 #include "nix/util/logging.hh"
+
+#include <fcntl.h>
 
 namespace nix {
 
@@ -70,7 +73,11 @@ static void handleDiffHook(
     }
 }
 
-static void replaceValidPath(const std::filesystem::path & storePath, const std::filesystem::path & tmpPath)
+static void replaceValidPathAt(
+    Descriptor storeFd,
+    const std::filesystem::path & storePath,
+    Descriptor tmpFd,
+    const std::filesystem::path & tmpPath)
 {
     /* We can't atomically replace storePath (the original) with
        tmpPath (the replacement), so we have to move it out of the
@@ -78,7 +85,7 @@ static void replaceValidPath(const std::filesystem::path & storePath, const std:
        we're repairing (say) Glibc, we end up with a broken system. */
     std::filesystem::path oldPath;
 
-    if (pathExists(storePath)) {
+    if (pathExistsAt(storeFd, storePath)) {
         // why do we loop here?
         // although makeTempPath should be unique, we can't
         // guarantee that.
@@ -86,23 +93,28 @@ static void replaceValidPath(const std::filesystem::path & storePath, const std:
             oldPath = makeTempPath(storePath, ".old");
             // store paths are often directories so we can't just unlink() it
             // let's make sure the path doesn't exist before we try to use it
-        } while (pathExists(oldPath));
-        movePath(storePath, oldPath);
+        } while (pathExistsAt(storeFd, oldPath));
+        movePathAt(storeFd, storePath, storeFd, oldPath);
     }
     try {
-        movePath(tmpPath, storePath);
+        movePathAt(tmpFd, tmpPath, storeFd, storePath);
     } catch (...) {
         try {
             // attempt to recover
             if (!oldPath.empty())
-                movePath(oldPath, storePath);
+                movePathAt(storeFd, oldPath, storeFd, storePath);
         } catch (...) {
             ignoreExceptionExceptInterrupt();
         }
         throw;
     }
     if (!oldPath.empty())
-        deletePath(oldPath);
+        deletePathAt(storeFd, oldPath);
+}
+
+static void replaceValidPath(const std::filesystem::path & storePath, const std::filesystem::path & tmpPath)
+{
+    replaceValidPathAt(AT_FDCWD, storePath, AT_FDCWD, tmpPath);
 }
 
 SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
