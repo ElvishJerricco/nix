@@ -29,11 +29,7 @@ Result<AutoCloseFD, NativeError> openDirectory(const std::filesystem::path & pat
 
 Result<AutoCloseFD, NativeError> openDirectoryTraversable(const std::filesystem::path & path, FinalSymlink finalSymlink)
 {
-    return openResult(
-        ::open(
-            path.c_str(),
-            unix::traversableDirAccessMode | O_DIRECTORY | O_CLOEXEC
-                | (finalSymlink == FinalSymlink::Follow ? 0 : O_NOFOLLOW)));
+    return openDirectoryTraversableAt(AT_FDCWD, path, finalSymlink);
 }
 
 Result<AutoCloseFD, NativeError> openFileReadonly(const std::filesystem::path & path, FinalSymlink finalSymlink)

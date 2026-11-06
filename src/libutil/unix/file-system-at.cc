@@ -357,6 +357,17 @@ openDirectoryAt(Descriptor dirFd, const std::filesystem::path & path, FinalSymli
     return outcome::success(std::move(fd));
 }
 
+Result<AutoCloseFD, NativeError>
+openDirectoryTraversableAt(Descriptor dirFd, const std::filesystem::path & path, FinalSymlink finalSymlink)
+{
+    return openResult(
+        ::openat(
+            dirFd,
+            path.c_str(),
+            unix::traversableDirAccessMode | O_DIRECTORY | O_CLOEXEC
+                | (finalSymlink == FinalSymlink::Follow ? 0 : O_NOFOLLOW)));
+}
+
 Result<AutoCloseFD, NativeError> createDirectoryAt(Descriptor dirFd, const OsCanonPath & path, mode_t mode)
 {
     assert(!path.empty());

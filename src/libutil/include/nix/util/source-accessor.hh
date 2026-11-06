@@ -409,6 +409,9 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
  */
 ref<SourceAccessor> makeFSSourceAccessorOrError(std::filesystem::path root, MakeFSSourceAccessorParams params = {});
 
+ref<SourceAccessor> makeFSSourceAccessorAt(
+    Descriptor dirFd, std::filesystem::path root, MakeFSSourceAccessorParams params = {.requireAbsolute = false});
+
 /**
  * Construct an accessor that presents a "union" view of a vector of
  * underlying accessors. Earlier accessors take precedence over later.

@@ -103,6 +103,22 @@ Result<AutoCloseFD, NativeError> openDirectoryAt(
     Descriptor dirFd, const std::filesystem::path & path, FinalSymlink finalSymlink = FinalSymlink::DontFollow);
 
 /**
+ * Open a `Descriptor` to the given directory only for traversing it:
+ * using it as the base of `*at` calls, or `fstat`ing it.
+ *
+ * Unlike @ref nix::openDirectoryAt(), this needs only search
+ * (traverse) permission on the directory, not read (list) permission,
+ * where the OS allows asking for that. In exchange, the descriptor
+ * may not support listing the directory or `fsync`ing it.
+ *
+ * @param finalSymlink If `DontFollow`, fail if the path is a symlink.
+ *
+ * @return The descriptor, or on failure the native error code.
+ */
+Result<AutoCloseFD, NativeError>
+openDirectoryTraversableAt(Descriptor dirFd, const std::filesystem::path & path, FinalSymlink finalSymlink);
+
+/**
  * Open a fresh handle to the directory @p dirFd refers to.
  *
  * Unlike `dupDescriptor`, the new handle has its own read position, so

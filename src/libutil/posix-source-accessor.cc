@@ -901,7 +901,18 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
     if (!params.requireAbsolute)
         root = absPath(root);
     assert(root.is_absolute());
-    auto fd = openFileReadonly(root, params.finalSymlink);
+    return makeFSSourceAccessorAt(AT_FDCWD, root, params);
+}
+
+ref<SourceAccessor>
+makeFSSourceAccessorAt(Descriptor dirFd, std::filesystem::path root, MakeFSSourceAccessorParams params)
+{
+    assert(!root.empty());
+    assert((dirFd == AT_FDCWD) == root.is_absolute());
+    assert(!params.requireAbsolute || root.is_absolute());
+    std::optional<std::filesystem::path> absRoot = dirFd != AT_FDCWD ? std::nullopt : std::optional(root);
+
+    auto fd = openFileReadonlyAt(dirFd, root, params.finalSymlink);
 
     if (canTraverseWithoutRead && !fd && NativeSysError::toErrorCode(fd.error()) == std::errc::permission_denied) {
         /* `root` may be a directory we can traverse but not list (e.g.
@@ -916,13 +927,13 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
            not with `SeBackupPrivilege` enabled, since
            `FILE_FLAG_BACKUP_SEMANTICS` then bypasses the access check. */
         /* Not a directory after all: keep the original error. */
-        if (auto traversable = openDirectoryTraversable(root, params.finalSymlink))
+        if (auto traversable = openDirectoryTraversableAt(dirFd, root, params.finalSymlink))
             fd = std::move(traversable);
     }
 
 #ifdef _WIN32
     if (!fd)
-        throw NativeSysError(fd.error(), "opening file %1%", PathFmt(root));
+        throw NativeSysError(fd.error(), "opening file %1%", PathFmt(descriptorToPath(dirFd) / root));
 
     /* With `FinalSymlink::DontFollow`, Windows opens a final symlink
        itself, rather than refusing to as Unix does, so check its status. */
@@ -931,7 +942,7 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
 #else
     if (!fd) {
         if (params.finalSymlink == FinalSymlink::Follow || fd.error() != NIX_ERR_OPEN_SYMLINK)
-            throw NativeSysError(fd.error(), "opening file %1%", PathFmt(root));
+            throw NativeSysError(fd.error(), "opening file %1%", PathFmt(descriptorToPath(dirFd) / root));
 #endif
 
         /* A helper class that holds the symlink destination in memory. */
@@ -978,7 +989,6 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
             }
         };
 
-        assert(root.has_parent_path());
         assert(root.has_filename());
 
         /* This branch is taken either if the final component is a symlink
@@ -987,35 +997,45 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
            itself, but it's not portable. Note that file must have a parent directory
            (it's required to be absolute and root directories can't fail with ELOOP). */
 
-        auto parentFd = valueOr(
-            openDirectory(root.parent_path(), FinalSymlink::Follow),
-            NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening %1%", PathFmt(root)));
-        std::time_t mtime = 0;
+        AutoCloseFD optParentFd;
+        if (root.has_parent_path()) {
+            optParentFd = valueOr(
+                openDirectoryAt(dirFd, root.parent_path(), FinalSymlink::Follow),
+                NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening %1%", PathFmt(root)));
+        }
+        Descriptor parentFd = optParentFd ? optParentFd.get() : dirFd;
 
+        std::time_t mtime = 0;
         auto relPath = OsFilename::fromPathAsserting(root.filename());
         if (params.trackLastModified) {
             /* On Windows we already have the symlink's own status, from the
                handle to the symlink itself. */
 #ifndef _WIN32
-            auto st = fstatat(parentFd.get(), relPath.path());
+            auto st = fstatat(parentFd, relPath.path());
 #endif
             mtime = st.st_mtime;
         }
 
-        auto linkTarget = os_string_to_string(readLinkAt(parentFd.get(), relPath));
-        return make_ref<SymlinkSourceAccessor>(std::move(linkTarget), root, root, params.trackLastModified, mtime);
+        auto linkTarget = readLinkAt(parentFd, relPath);
+        return make_ref<SymlinkSourceAccessor>(
+            std::move(linkTarget),
+            absRoot,
+            descriptorToPath(parentFd) / relPath.path(),
+            params.trackLastModified,
+            mtime);
     }
 
 #ifndef _WIN32
     auto st = nix::fstat(fd.value().get());
 #endif
     if (S_ISREG(st.st_mode))
-        return make_ref<PosixFileSourceAccessor>(std::move(fd).value(), std::move(root), params.trackLastModified, st);
+        return make_ref<PosixFileSourceAccessor>(
+            std::move(fd).value(), std::move(absRoot), params.trackLastModified, st);
 
     else if (S_ISDIR(st.st_mode)) {
         auto res = make_ref<PosixDirectorySourceAccessor>(
             std::move(fd).value(),
-            std::move(root),
+            std::move(absRoot),
             params.trackLastModified,
             PosixDirectorySourceAccessor::getGlobalFdLimit() / 8);
         PosixDirectorySourceAccessor::registerAccessor(res);
@@ -1023,7 +1043,7 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
     }
 
     else
-        throw Error("file %1% has an unsupported type", PathFmt(root));
+        throw Error("file %1% has an unsupported type", PathFmt(descriptorToPath(dirFd) / root));
 }
 
 } // namespace nix
