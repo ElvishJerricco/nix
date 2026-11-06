@@ -1,4 +1,5 @@
 #include "nix/util/file-system-at.hh"
+#include "../file-descriptor-private.hh"
 #include "nix/util/file-system.hh"
 #include "nix/util/signals.hh"
 #include "nix/util/source-accessor.hh"
@@ -364,6 +365,13 @@ Result<AutoCloseFD, NativeError> createDirectoryAt(Descriptor dirFd, const OsCan
     /* `mkdirat` doesn't open it, and opening it separately would not
        be atomic, so leave that to the caller. */
     return outcome::success(AutoCloseFD{});
+}
+
+Result<AutoCloseFD, NativeError>
+openFileReadonlyAt(Descriptor dirFd, const std::filesystem::path & path, FinalSymlink finalSymlink)
+{
+    return openResult(
+        ::openat(dirFd, path.c_str(), O_RDONLY | O_CLOEXEC | (finalSymlink == FinalSymlink::Follow ? 0 : O_NOFOLLOW)));
 }
 
 PosixStat fstat(Descriptor fd)

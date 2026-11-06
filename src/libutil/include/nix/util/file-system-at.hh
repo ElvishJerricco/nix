@@ -147,6 +147,14 @@ Result<AutoCloseFD, NativeError> createDirectoryAt(
 );
 
 /**
+ * Open a `Descriptor` with read-only access to the given file.
+ *
+ * @note For directories use @ref nix::openDirectory().
+ */
+Result<AutoCloseFD, NativeError> openFileReadonlyAt(
+    Descriptor dirFd, const std::filesystem::path & path, FinalSymlink finalSymlink = FinalSymlink::Follow);
+
+/**
  * Get status of an open file/directory handle.
  *
  * @param fd File descriptor/handle

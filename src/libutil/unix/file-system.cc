@@ -37,8 +37,7 @@ Result<AutoCloseFD, NativeError> openDirectoryTraversable(const std::filesystem:
 
 Result<AutoCloseFD, NativeError> openFileReadonly(const std::filesystem::path & path, FinalSymlink finalSymlink)
 {
-    return openResult(
-        ::open(path.c_str(), O_RDONLY | O_CLOEXEC | (finalSymlink == FinalSymlink::Follow ? 0 : O_NOFOLLOW)));
+    return openFileReadonlyAt(AT_FDCWD, path, finalSymlink);
 }
 
 Result<AutoCloseFD, NativeError>
