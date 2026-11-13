@@ -105,7 +105,7 @@ class PosixFileSourceAccessor : public PosixSourceAccessorBase
     friend class PosixDirectorySourceAccessor;
 
     AutoCloseFD fd;
-    OsString fsPath;
+    std::optional<OsString> fsPath;
     const PosixDirectorySourceAccessor * parent = nullptr;
 
     /**
@@ -120,12 +120,12 @@ class PosixFileSourceAccessor : public PosixSourceAccessorBase
      */
     PosixStat st;
 
-    std::filesystem::path getAbsPath() const;
+    std::optional<std::filesystem::path> getAbsPath() const;
 
 public:
     PosixFileSourceAccessor(
         AutoCloseFD fd,
-        std::filesystem::path path,
+        std::optional<OsString> path,
         bool trackLastModified,
         const PosixStat & st_,
         const PosixDirectorySourceAccessor * parent = nullptr)
@@ -159,10 +159,9 @@ public:
 
     std::string showPath(const CanonPath & path) override
     {
-        const std::filesystem::path absPath = getAbsPath();
         if (path.isRoot())
-            return absPath.generic_string();
-        return (absPath / path.rel()).generic_string();
+            return descriptorToPath(fd.get());
+        return (descriptorToPath(fd.get()) / path.rel()).generic_string();
     }
 };
 
@@ -237,8 +236,11 @@ public:
     /**
      * Rendering the path is a seldom needed operation.
      */
-    std::filesystem::path getAbsPath() const
+    std::optional<std::filesystem::path> getAbsPath() const
     {
+        if (!fsPath)
+            return std::nullopt;
+
         const PosixDirectorySourceAccessor * next = this;
         std::list<const PosixDirectorySourceAccessor *> dirAccessors;
         while (next) {
@@ -251,7 +253,8 @@ public:
         for (const auto & pathComponent : dirAccessors) {
             if (!first)
                 path += std::filesystem::path::preferred_separator;
-            path += pathComponent->fsPath;
+            assert(pathComponent->fsPath);
+            path += *pathComponent->fsPath;
             first = false;
         }
 
@@ -260,7 +263,7 @@ public:
 
 private:
     AutoCloseFD dirFd;
-    OsString fsPath;
+    std::optional<OsString> fsPath;
     const PosixDirectorySourceAccessor * parent = nullptr;
 
     std::shared_ptr<Sync<LRUCache<OsCanonPath, ref<AutoCloseFD>>>> dirFdCache;
@@ -353,7 +356,7 @@ private:
 public:
     PosixDirectorySourceAccessor(
         AutoCloseFD fd,
-        OsString path,
+        std::optional<OsString> path,
         bool trackLastModified,
         unsigned dirFdCacheSize,
         const PosixDirectorySourceAccessor * parent = nullptr)
@@ -400,26 +403,28 @@ public:
 
     std::optional<std::filesystem::path> getPhysicalPath(const CanonPath & path) override
     {
-        const std::filesystem::path absPath = getAbsPath();
+        const std::optional<std::filesystem::path> absPath = getAbsPath();
         if (path.isRoot())
             return absPath;
-        return absPath / path.rel(); /* RHS *must* be a relative path. */
+        return absPath.transform([&](auto p) { return p / path.rel(); }); /* RHS *must* be a relative path. */
     }
 
     std::string showPath(const CanonPath & path) override
     {
-        const std::filesystem::path absPath = getAbsPath();
         if (path.isRoot())
-            return absPath.generic_string(); /* No trailing slash. */
-        return (absPath / path.rel()).generic_string();
+            return descriptorToPath(dirFd.get()).generic_string(); /* No trailing slash. */
+        return (descriptorToPath(dirFd.get()) / path.rel()).generic_string();
     }
 };
 
-std::filesystem::path PosixFileSourceAccessor::getAbsPath() const
+std::optional<std::filesystem::path> PosixFileSourceAccessor::getAbsPath() const
 {
     if (!parent)
         return fsPath;
-    return parent->getAbsPath() / fsPath;
+    return parent->getAbsPath().transform([&](auto p) {
+        assert(fsPath);
+        return p / *fsPath;
+    });
 }
 
 /**
@@ -623,7 +628,11 @@ void PosixDirectorySourceAccessor::readFile(const CanonPath & path, Sink & sink,
     if (!S_ISREG(st.st_mode))
         throw NotARegularFile("file '%s' is not a regular file", showPath(path));
     PosixFileSourceAccessor fileAccessor(
-        std::move(fileFd), string_to_os_string(path.rel()), trackLastModified, st, this);
+        std::move(fileFd),
+        fsPath ? std::optional(string_to_os_string(path.rel())) : std::nullopt,
+        trackLastModified,
+        st,
+        fsPath ? this : nullptr);
     maybeUpdateMtime(st.st_mtime);
     fileAccessor.readFile(CanonPath::root, sink, sizeCallback);
 }
@@ -764,7 +773,11 @@ void PosixDirectorySourceAccessor::readDirectory(
 {
     auto fd = openSubdirectory(dirPath);
     PosixDirectorySourceAccessor accessor{
-        std::move(fd), string_to_os_string(dirPath.rel()), trackLastModified, /*dirFdCacheSize=*/0, this};
+        std::move(fd),
+        fsPath ? std::optional(string_to_os_string(dirPath.rel())) : std::nullopt,
+        trackLastModified,
+        /*dirFdCacheSize=*/0,
+        fsPath ? this : nullptr};
     callback(accessor, CanonPath::root);
     PosixSourceAccessorBase::maybeUpdateMtime(accessor.mtime);
 }
@@ -926,17 +939,22 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
         {
             bool trackLastModified;
             std::time_t mtime;
-            std::filesystem::path fsPath;
+            std::optional<std::filesystem::path> fsPath;
+            std::filesystem::path displayPath;
 
         public:
             SymlinkSourceAccessor(
-                std::string target, std::filesystem::path fsPath_, bool trackLastModified, std::time_t mtime)
+                std::string target,
+                std::optional<std::filesystem::path> fsPath_,
+                std::filesystem::path displayPath,
+                bool trackLastModified,
+                std::time_t mtime)
                 : trackLastModified(trackLastModified)
                 , mtime(mtime)
                 , fsPath(std::move(fsPath_))
+                , displayPath(std::move(displayPath))
             {
                 addSymlink(CanonPath::root, std::move(target));
-                displayPrefix = fsPath.generic_string();
             }
 
             std::optional<std::time_t> getLastModified() override
@@ -948,13 +966,15 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
             {
                 if (path.isRoot())
                     return fsPath;
-                return fsPath / path.rel(); /* RHS must be a relative path. */
+                return fsPath.transform([&](auto p) { return p / path.rel(); }); /* RHS must be a relative path. */
             }
 
             std::string showPath(const CanonPath & path) override
             {
                 /* When rendering the file itself omit the trailing slash. */
-                return path.isRoot() ? displayPrefix : SourceAccessor::showPath(path);
+                if (path.isRoot())
+                    return displayPath.generic_string();
+                return (displayPath / path.rel()).generic_string();
             }
         };
 
@@ -983,7 +1003,7 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
         }
 
         auto linkTarget = os_string_to_string(readLinkAt(parentFd.get(), relPath));
-        return make_ref<SymlinkSourceAccessor>(std::move(linkTarget), std::move(root), params.trackLastModified, mtime);
+        return make_ref<SymlinkSourceAccessor>(std::move(linkTarget), root, root, params.trackLastModified, mtime);
     }
 
 #ifndef _WIN32
