@@ -54,6 +54,12 @@ struct CanonicalizePathMetadataOptions
 #  define NIX_WHEN_SUPPORT_ACLS2(ARG)
 #endif
 
+void canonicaliseTimestampAndPermissions(const std::filesystem::path & path);
+
+void canonicaliseTimestampAndPermissions(Descriptor parentFd, const OsFilename & name, mode_t mode);
+
+class RestoreSinkHooks;
+
 /**
  * "Fix", or canonicalise, the meta-data of the files in a store path
  * after it has been built.  In particular:
@@ -67,17 +73,6 @@ struct CanonicalizePathMetadataOptions
  * - the owner and group are set to the Nix user and group, if we're
  *   running as root. (Unix only.)
  */
-void canonicalisePathMetaData(
-    const std::filesystem::path & path, CanonicalizePathMetadataOptions options, InodesSeen & inodesSeen);
-
-void canonicalisePathMetaData(const std::filesystem::path & path, CanonicalizePathMetadataOptions options);
-
-void canonicaliseTimestampAndPermissions(const std::filesystem::path & path);
-
-void canonicaliseTimestampAndPermissions(Descriptor parentFd, const OsFilename & name, mode_t mode);
-
-class RestoreSinkHooks;
-
 std::unique_ptr<RestoreSinkHooks> makeCanonicalisingRestoreHooks(
 #if NIX_SUPPORT_ACL
     const StringSet & ignoredAcls

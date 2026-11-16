@@ -12,6 +12,8 @@
 #include "nix/store/serve-protocol-connection.hh"
 #include "nix/main/shared.hh"
 #include "nix/cmd/legacy.hh"
+#include "nix/util/file-system-at.hh"
+#include "nix/util/os-filename.hh"
 #include "nix/util/source-accessor.hh"
 #include "nix/store/globals.hh"
 #include "nix/store/path-with-outputs.hh"
@@ -577,6 +579,7 @@ static void registerValidity(bool reregister, bool hashGiven, bool canonicalise)
 {
     auto localStore = ensureLocalStore();
     ValidPathInfos infos;
+    auto scratchDir = localStore->scratchStoreDir();
 
     while (1) {
         // We use a dummy value because we'll set it below. FIXME be correct by
@@ -590,11 +593,21 @@ static void registerValidity(bool reregister, bool hashGiven, bool canonicalise)
         if (!info)
             break;
         if (!store->isValidPath(info->path) || reregister) {
-            /* !!! races */
-            if (canonicalise)
-                canonicalisePathMetaData(
-                    localStore->toRealPath(info->path),
-                    {NIX_WHEN_SUPPORT_ACLS(settings.getLocalSettings().ignoredAcls)});
+            /* When canonicalise = true and hashGiven = false, it
+               would be better to use addToStoreFromFS, since that
+               handles both. But since we want to be able choose those
+               separately, let's just do something crude. */
+            if (canonicalise) {
+                auto cap = localStore->directWriteAccess({info->path});
+                movePathAt(
+                    AT_FDCWD, localStore->toRealPath(info->path), scratchDir->fd().get(), info->path.to_string());
+                auto canonicalisingRestoreHooks =
+                    makeCanonicalisingRestoreHooks(NIX_WHEN_SUPPORT_ACLS2(localStore->getLocalSettings().ignoredAcls));
+                auto freezer = scratchDir->freeze(OsFilename::fromPathAsserting(info->path.to_string()), std::nullopt);
+                freezer->addHooks(std::move(canonicalisingRestoreHooks));
+                auto [dir, name] = freezer->execute();
+                movePathAt(dir->fd().get(), name.path(), AT_FDCWD, localStore->toRealPath(info->path));
+            }
             if (!hashGiven) {
                 HashResult hash = hashPath(
                     {store->requireStoreObjectAccessor(info->path, /*requireValidPath=*/false)},
