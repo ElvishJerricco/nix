@@ -7,6 +7,7 @@
 #include "nix/store/pathlocks.hh"
 #include "nix/store/store-api.hh"
 #include "nix/store/indirect-root-store.hh"
+#include "nix/util/fs-sink.hh"
 #include "nix/util/sync.hh"
 #include "nix/util/os-filename.hh"
 
@@ -181,6 +182,8 @@ public:
 };
 
 MakeError(PathInUse, Error);
+
+typedef boost::unordered_flat_set<ino_t> InodeHash;
 
 class LocalStore : public virtual IndirectRootStore, public virtual GcStore, public virtual BuildingStore
 {
@@ -405,6 +408,7 @@ public:
      * symlinks for corruption.
      */
     void optimisePath(const std::filesystem::path & path, RepairFlag repair);
+    friend class OptimisingRestoreHooks;
 
     bool verifyStore(bool checkContents, RepairFlag repair) override;
 
@@ -540,14 +544,14 @@ private:
 
     std::pair<std::filesystem::path, AutoCloseFD> createTempDirInStore();
 
-    typedef boost::unordered_flat_set<ino_t> InodeHash;
-
     InodeHash loadInodeHash();
-    std::list<OsFilename> readDirectoryIgnoringInodes(const std::filesystem::path & path, const InodeHash & inodeHash);
+    std::pair<AutoCloseDir, std::list<OsFilename>>
+    readDirectoryIgnoringInodes(Descriptor dirFd, const OsFilename & path, const InodeHash & inodeHash);
     void optimisePath_(
         Activity * act,
         OptimiseStats & stats,
-        const std::filesystem::path & path,
+        Descriptor dirFd,
+        const OsFilename & path,
         InodeHash & inodeHash,
         RepairFlag repair);
 
@@ -562,5 +566,7 @@ private:
     /* Only used for createTempDirInStore. */
     friend class DerivationBuilderImpl;
 };
+
+std::unique_ptr<RestoreSinkHooks> makeOptimisingRestoreHooks(std::shared_ptr<LocalStore> store, RepairFlag repair);
 
 } // namespace nix

@@ -202,10 +202,16 @@ static void setStoreWriteTime(Descriptor parentFd, OsFilename name)
 }
 #endif
 
+void canonicaliseTimestampAndPermissions(Descriptor parentFd, const OsFilename & name, mode_t mode)
+{
+    unix::fchmodatTryNoFollow(parentFd, name, mode);
+    setStoreWriteTime(parentFd, name);
+}
+
 /* These hooks are supposed to be used only for freshly created files, not
    something we get from the builder output -- that needs additional validation.
    Use this for creating store objects with canonicalised permissions in a
-   single restorePath pass. */
+   single restorePath pass. */ // todo this comment
 class CanonicalisingRestoreHooks : public RestoreSinkHooks
 {
 #if NIX_SUPPORT_ACL
@@ -215,14 +221,13 @@ class CanonicalisingRestoreHooks : public RestoreSinkHooks
     bool symlinkPermissionsUnsupported = false;
 #endif
 
-    void canonicaliseTimestampAndPermissions(Descriptor parentFd, OsFilename name, mode_t mode)
+    void canonicaliseMetaData(Descriptor parentFd, OsFilename name, mode_t mode)
     {
 #ifndef _WIN32 /* TODO: Figure out what sort of canonicalisation we even want. */
 #  if NIX_SUPPORT_ACL
         stripXAttrsAt(parentFd, name.path(), ignoredAcls);
 #  endif
-        unix::fchmodatTryNoFollow(parentFd, name, mode);
-        setStoreWriteTime(parentFd, name);
+        canonicaliseTimestampAndPermissions(parentFd, name, mode);
 #endif
     }
 
@@ -240,12 +245,12 @@ public:
 
     void directoryDone(Descriptor parentFd, OsFilename name) override
     {
-        canonicaliseTimestampAndPermissions(parentFd, name, 0555);
+        canonicaliseMetaData(parentFd, name, 0555);
     }
 
     void regularFileCreated(Descriptor parentFd, OsFilename name, bool executable) override
     {
-        canonicaliseTimestampAndPermissions(parentFd, name, executable ? 0555 : 0444);
+        canonicaliseMetaData(parentFd, name, executable ? 0555 : 0444);
     }
 
     void symlinkCreated(Descriptor parentFd, const OsFilename & name) override

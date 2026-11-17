@@ -1118,6 +1118,10 @@ void LocalStore::addToStore(const ValidPathInfo & info, Source & source, RepairF
                 TeeSource wrapperSource{source, hashSink};
                 std::vector<std::shared_ptr<RestoreSinkHooks>> restoreHooks = {std::shared_ptr(
                     makeCanonicalisingRestoreHooks(NIX_WHEN_SUPPORT_ACLS2(config->getLocalSettings().ignoredAcls)))};
+                if (getLocalSettings().autoOptimiseStore)
+                    restoreHooks.push_back(
+                        std::shared_ptr(makeOptimisingRestoreHooks(
+                            std::dynamic_pointer_cast<LocalStore>(shared_from_this()), repair)));
 
                 RestoreSink restoreSink{
                     tempDirFd.get(),
@@ -1205,8 +1209,6 @@ void LocalStore::addToStore(const ValidPathInfo & info, Source & source, RepairF
                 tempDirFd.close();
 
                 autoGC();
-
-                optimisePath(realPath, repair); // FIXME: combine with hashPath()
 
                 if (config->getLocalSettings().fsyncStorePaths) {
                     recursiveSync(realPath);
@@ -1307,6 +1309,10 @@ StorePath LocalStore::addToStoreFromDump(
     bool inMemoryAndDontNeedRestore = inMemory && methodsMatch && !filterReferences;
     std::vector<std::shared_ptr<RestoreSinkHooks>> restoreHooks = {std::shared_ptr(
         makeCanonicalisingRestoreHooks(NIX_WHEN_SUPPORT_ACLS2(config->getLocalSettings().ignoredAcls)))};
+    if (getLocalSettings().autoOptimiseStore)
+        restoreHooks.push_back(
+            std::shared_ptr(
+                makeOptimisingRestoreHooks(std::dynamic_pointer_cast<LocalStore>(shared_from_this()), repair)));
 
     if (!inMemoryAndDontNeedRestore) {
         /* Drain what we pulled so far, and then keep on pulling */
@@ -1412,8 +1418,6 @@ StorePath LocalStore::addToStoreFromDump(
                 dumpPath(realPath, narSink);
                 narHash = narSink.finish();
             }
-
-            optimisePath(realPath, repair);
 
             if (localSettings.fsyncStorePaths) {
                 recursiveSync(realPath);

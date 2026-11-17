@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <memory>
 
+#include "nix/util/file-descriptor.hh"
+#include "nix/util/os-filename.hh"
 #include "nix/util/types.hh"
 #include "nix/util/error.hh"
 #include "nix/store/config.hh"
@@ -71,6 +73,8 @@ void canonicalisePathMetaData(
 void canonicalisePathMetaData(const std::filesystem::path & path, CanonicalizePathMetadataOptions options);
 
 void canonicaliseTimestampAndPermissions(const std::filesystem::path & path);
+
+void canonicaliseTimestampAndPermissions(Descriptor parentFd, const OsFilename & name, mode_t mode);
 
 class RestoreSinkHooks;
 
