@@ -155,7 +155,7 @@ void RestoreSink::createDirectory(DirectoryCreatedCallback callback)
     Directory dir{std::move(dirFd), startFsync, hooks};
     callback(dir);
     if (hooks)
-        hooks->directoryDone(dir.directory.get());
+        hooks->directoryDone(parentDir, name);
 }
 
 struct RestoreRegularFile : FileSystemObjectSink::OnRegularFile, FdSink
@@ -231,7 +231,7 @@ void RestoreSink::createRegularFile(bool isExecutable, RegularFileCreatedCallbac
     }
 #endif
     if (hooks)
-        hooks->regularFileCreated(crf.fd.get(), isExecutable);
+        hooks->regularFileCreated(parentDir, name, isExecutable);
 }
 
 void RestoreRegularFile::preallocateContents(uint64_t len)

@@ -47,69 +47,62 @@ void canonicaliseTimestampAndPermissions(const std::filesystem::path & path)
 
 #if NIX_SUPPORT_ACL
 
-static ssize_t listXAttr(const std::filesystem::path & path, char * list, size_t size, FinalSymlink finalSymlink)
+/* Would be nice to use the *at family of syscalls with AT_EMPTY_PATH added in (6.13)
+   https://github.com/torvalds/linux/commit/6140be90ec70c39fa844741ca3cc807dd0866394,
+   but there are no glibc wrappers and apparently no manpages for them too? */
+static ssize_t
+listXAttrAt(Descriptor dirFd, const std::filesystem::path & path, char * list, size_t size, FinalSymlink finalSymlink)
 {
+    /* It would be fine to support relative paths with AT_FDCWD, but
+       there's currently no callers that need that, so it would only
+       happen if there's a bug. Absolute paths are handled by the /
+       operator dropping the left side. */
+    assert(dirFd != AT_FDCWD || path.is_absolute());
+    auto usablePath = std::filesystem::path("/proc/self/fd") / std::to_string(dirFd) / path;
     if (finalSymlink == FinalSymlink::DontFollow)
-        return ::llistxattr(path.c_str(), list, size);
-    return ::listxattr(path.c_str(), list, size);
+        return ::llistxattr(usablePath.c_str(), list, size);
+    return ::listxattr(usablePath.c_str(), list, size);
 }
 
-static ssize_t listXAttr(Descriptor fd, char * list, size_t size, [[maybe_unused]] FinalSymlink finalSymlink)
+static int
+removeXAttrAt(Descriptor dirFd, const std::filesystem::path & path, const char * name, FinalSymlink finalSymlink)
 {
-    return ::flistxattr(fd, list, size);
-}
-
-static int removeXAttr(const std::filesystem::path & path, const char * name, FinalSymlink finalSymlink)
-{
+    assert(dirFd != AT_FDCWD || path.is_absolute());
+    auto usablePath = std::filesystem::path("/proc/self/fd") / std::to_string(dirFd) / path;
     if (finalSymlink == FinalSymlink::DontFollow)
-        return ::lremovexattr(path.c_str(), name);
-    return ::removexattr(path.c_str(), name);
+        return ::lremovexattr(usablePath.c_str(), name);
+    return ::removexattr(usablePath.c_str(), name);
 }
 
-static int removeXAttr(Descriptor fd, const char * name, [[maybe_unused]] FinalSymlink finalSymlink)
+static void stripXAttrsAt(
+    Descriptor dirFd,
+    const std::filesystem::path & path,
+    const StringSet & ignoredAcls,
+    FinalSymlink finalSymlink = FinalSymlink::DontFollow)
 {
-    return ::fremovexattr(fd, name);
-}
-
-static std::filesystem::path renderXAttrsFuncArgumentPath(Descriptor fd)
-{
-    return descriptorToPath(fd);
-}
-
-static std::filesystem::path renderXAttrsFuncArgumentPath(std::filesystem::path path)
-{
-    return path;
-}
-
-template<typename T>
-static void
-stripXAttrs(const T & pathOrFd, const StringSet & ignoredAcls, FinalSymlink finalSymlink = FinalSymlink::DontFollow)
-{
-    ssize_t eaSize = listXAttr(pathOrFd, nullptr, 0, finalSymlink);
+    ssize_t eaSize = listXAttrAt(dirFd, path, nullptr, 0, finalSymlink);
 
     if (eaSize < 0) {
         if (errno != ENOTSUP && errno != ENODATA)
             throw SysError([&]() {
-                return HintFmt("querying extended attributes of %s", PathFmt(renderXAttrsFuncArgumentPath(pathOrFd)));
+                return HintFmt("querying extended attributes of %s", PathFmt(descriptorToPath(dirFd) / path));
             });
     } else if (eaSize > 0) {
         std::vector<char> eaBuf(eaSize);
 
-        if ((eaSize = listXAttr(pathOrFd, eaBuf.data(), eaBuf.size(), finalSymlink)) < 0)
+        if ((eaSize = listXAttrAt(dirFd, path, eaBuf.data(), eaBuf.size(), finalSymlink)) < 0)
             throw SysError([&]() {
-                return HintFmt("querying extended attributes of %s", PathFmt(renderXAttrsFuncArgumentPath(pathOrFd)));
+                return HintFmt("querying extended attributes of %s", PathFmt(descriptorToPath(dirFd) / path));
             });
 
         using namespace std::string_view_literals;
         for (auto & eaName : tokenizeString<Strings>(std::string_view(eaBuf.data(), eaSize), "\0"sv)) {
             if (ignoredAcls.count(eaName))
                 continue;
-            if (removeXAttr(pathOrFd, eaName.c_str(), finalSymlink) == -1)
+            if (removeXAttrAt(dirFd, path, eaName.c_str(), finalSymlink) == -1)
                 throw SysError([&]() {
                     return HintFmt(
-                        "removing extended attribute '%s' from %s",
-                        eaName,
-                        PathFmt(renderXAttrsFuncArgumentPath(pathOrFd)));
+                        "removing extended attribute '%s' from %s", eaName, PathFmt(descriptorToPath(dirFd) / path));
                 });
         }
     }
@@ -139,7 +132,7 @@ static void canonicalisePathMetaData_(
         throw Error("file %1% has an unsupported type", PathFmt(path));
 
 #if NIX_SUPPORT_ACL
-    stripXAttrs(path, options.ignoredAcls);
+    stripXAttrsAt(AT_FDCWD, path, options.ignoredAcls);
 #endif
 
 #ifndef _WIN32
@@ -193,16 +186,18 @@ void canonicalisePathMetaData(const std::filesystem::path & path, CanonicalizePa
 }
 
 #ifndef _WIN32
-static void setStoreWriteTime(Descriptor fd)
+static void setStoreWriteTime(Descriptor parentFd, OsFilename name)
 {
     struct ::timespec times[2] = {
         {.tv_sec = 0, .tv_nsec = UTIME_OMIT}, /* Leave alone. tv_sec is ignored. */
         {.tv_sec = mtimeStore, .tv_nsec = 0},
     };
 
-    if (::futimens(fd, times) == -1)
+    if (::utimensat(parentFd, name.c_str(), times, AT_SYMLINK_NOFOLLOW) == -1)
         throw SysError([&]() {
-            return HintFmt("changing modification time of %s (using `futimens`)", PathFmt(descriptorToPath(fd)));
+            return HintFmt(
+                "changing modification time of %s (using `futimens`)",
+                PathFmt(descriptorToPath(parentFd) / name.path()));
         });
 }
 #endif
@@ -220,15 +215,14 @@ class CanonicalisingRestoreHooks : public RestoreSinkHooks
     bool symlinkPermissionsUnsupported = false;
 #endif
 
-    void canonicaliseTimestampAndPermissions(Descriptor fd, mode_t mode)
+    void canonicaliseTimestampAndPermissions(Descriptor parentFd, OsFilename name, mode_t mode)
     {
 #ifndef _WIN32 /* TODO: Figure out what sort of canonicalisation we even want. */
 #  if NIX_SUPPORT_ACL
-        stripXAttrs(fd, ignoredAcls);
+        stripXAttrsAt(parentFd, name.path(), ignoredAcls);
 #  endif
-        if (::fchmod(fd, mode) == -1)
-            throw SysError([&]() { return HintFmt("setting permissions on %s", PathFmt(descriptorToPath(fd))); });
-        setStoreWriteTime(fd);
+        unix::fchmodatTryNoFollow(parentFd, name, mode);
+        setStoreWriteTime(parentFd, name);
 #endif
     }
 
@@ -244,32 +238,21 @@ public:
     CanonicalisingRestoreHooks() = default;
 #endif
 
-    void directoryDone(Descriptor dirFd) override
+    void directoryDone(Descriptor parentFd, OsFilename name) override
     {
-        canonicaliseTimestampAndPermissions(dirFd, 0555);
+        canonicaliseTimestampAndPermissions(parentFd, name, 0555);
     }
 
-    void regularFileCreated(Descriptor fd, bool executable) override
+    void regularFileCreated(Descriptor parentFd, OsFilename name, bool executable) override
     {
-        canonicaliseTimestampAndPermissions(fd, executable ? 0555 : 0444);
+        canonicaliseTimestampAndPermissions(parentFd, name, executable ? 0555 : 0444);
     }
 
     void symlinkCreated(Descriptor parentFd, const OsFilename & name) override
     {
 #ifndef _WIN32 /* Handling of symlinks on windows needs a ton more work. */
 #  if NIX_SUPPORT_ACL
-        AutoCloseFD fd = ::openat(parentFd, name.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
-        if (!fd)
-            throw SysError(
-                [&]() { return HintFmt("failed to open %1%", PathFmt(descriptorToPath(parentFd) / name.path())); });
-        /* Would be nice to use the *at family of syscalls with AT_EMPTY_PATH added in (6.13)
-           https://github.com/torvalds/linux/commit/6140be90ec70c39fa844741ca3cc807dd0866394,
-           but there are no glibc wrappers and apparently no manpages for them too? */
-        stripXAttrs<std::filesystem::path>(
-            "/proc/self/fd/" + std::to_string(fd.get()),
-            ignoredAcls,
-            FinalSymlink::Follow /* Need to follow the magic link. */
-        );
+        stripXAttrsAt(parentFd, name.path(), ignoredAcls);
 #  endif
         struct ::timespec times[2] = {
             {.tv_sec = 0, .tv_nsec = UTIME_OMIT}, /* Leave alone. tv_sec is ignored. */

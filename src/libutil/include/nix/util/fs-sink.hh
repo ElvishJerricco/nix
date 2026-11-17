@@ -283,22 +283,24 @@ public:
      * drives these in post-order when walking up the directory tree. This makes
      * it suitable for canonicalising permissions of directories.
      *
-     * @param dirFd File descriptor of the directory.
+     * @param parentFd File descriptor of the immediate parent directory.
+     * @param name Name of the directory within the parent directory.
      */
-    virtual void directoryDone(Descriptor dirFd) = 0;
+    virtual void directoryDone(Descriptor parentFd, OsFilename name) = 0;
 
     /**
      * Called when the callback passed to @ref nix::RestoreSink::createRegularFile() returns.
      *
-     * @param fd File descriptor of the file.
+     * @param parentFd File descriptor of the immediate parent directory.
+     * @param name Name of the regular file within the parent directory.
      * @param executable Whether the file was created executable.
      */
-    virtual void regularFileCreated(Descriptor fd, bool executable) = 0;
+    virtual void regularFileCreated(Descriptor parentFd, OsFilename name, bool executable) = 0;
 
     /**
      * @brief Called after a symlink is created.
      *
-     * @param parentFd Directory file descriptor of the symlink parent (immediate one).
+     * @param parentFd File descriptor of the immediate parent directory.
      * @param name Name of the symlink within the parent directory.
      */
     virtual void symlinkCreated(Descriptor parentFd, const OsFilename & name) = 0;
