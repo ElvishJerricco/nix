@@ -154,6 +154,9 @@ void RestoreSink::createDirectory(DirectoryCreatedCallback callback)
     }
 
     Directory dir{std::move(dirFd), startFsync, hooks};
+    if (hooks)
+        for (auto & hook : *hooks)
+            hook->directoryStart(parentDir, name);
     callback(dir);
     if (hooks)
         for (auto & hook : *hooks)

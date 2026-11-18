@@ -298,6 +298,16 @@ public:
     virtual ~RestoreSinkHooks() = default;
 
     /**
+     * @brief Called before the callback passed to @ref
+     * nix::RestoreSink::createDirectory() is called, i.e. after the
+     * directory exists but before it has been populated.
+     *
+     * @param parentFd File descriptor of the immediate parent directory.
+     * @param name Name of the directory within the parent directory.
+     */
+    virtual void directoryStart(Descriptor parentFd, OsFilename name) {};
+
+    /**
      * @brief Called when the callback passed to @ref nix::RestoreSink::createDirectory()
      * returns, i.e. once the directory has been populated.
      *
