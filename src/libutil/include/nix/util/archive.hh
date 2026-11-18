@@ -73,6 +73,11 @@ void dumpPath(const std::filesystem::path & path, Sink & sink, PathFilter & filt
 time_t dumpPathAndGetMtime(const std::filesystem::path & path, Sink & sink, PathFilter & filter = defaultPathFilter);
 
 /**
+ * Serialise files as a NAR stream while iterating over them.
+ */
+std::unique_ptr<RestoreSinkHooks> narHooks(Sink & sink);
+
+/**
  * Dump an archive with a single file with these contents.
  *
  * @param s Contents of the file.

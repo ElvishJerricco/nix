@@ -1,5 +1,8 @@
 #include "nix/util/archive.hh"
 #include "nix/util/config-global.hh"
+#include "nix/util/file-descriptor.hh"
+#include "nix/util/file-system-at.hh"
+#include "nix/util/serialise.hh"
 #include "nix/util/source-accessor.hh"
 #include "nix/util/source-path.hh"
 #include "nix/util/file-system.hh"
@@ -7,6 +10,7 @@
 #include "nix/util/signals.hh"
 #include "nix/util/logging.hh"
 
+#include <fcntl.h>
 #include <strings.h> // for strcasecmp
 
 #include <algorithm>
@@ -135,6 +139,93 @@ void dumpPath(const std::filesystem::path & path, Sink & sink, PathFilter & filt
 {
     SourcePath path2 = makeFSSourceAccessor(path, {.requireAbsolute = false});
     path2.dumpPath(sink, filter);
+}
+
+struct NarHooks : RestoreSinkHooks
+{
+    Sink & sink;
+    size_t depth = 0;
+    NarHooks(Sink & sink)
+        : sink(sink) {};
+    ~NarHooks() = default;
+    void openEntry(const OsFilename & filename);
+    void closeEntry();
+    void directoryStart(Descriptor parentFd, OsFilename name) override;
+    void directoryDone(Descriptor parentFd, OsFilename name) override;
+    void regularFileCreated(Descriptor parentFd, OsFilename name, bool executable) override;
+    void symlinkCreated(Descriptor parentFd, const OsFilename & name) override;
+};
+
+void NarHooks::openEntry(const OsFilename & filename)
+{
+    if (depth > 0) {
+        std::string unhacked;
+        if (archiveSettings.useCaseHack) {
+            std::string name(filename.path().string());
+            size_t pos = filename.path().string().find(caseHackSuffix);
+            if (pos != std::string::npos) {
+                debug("removing case hack suffix from %s", PathFmt(filename.path()));
+                name.erase(pos);
+            }
+            unhacked = name;
+        } else
+            unhacked = filename.path().string();
+
+        sink << "entry" << "(" << "name" << unhacked << "node";
+    }
+    sink << "(";
+}
+
+void NarHooks::closeEntry()
+{
+    sink << ")";
+    if (depth > 0)
+        sink << ")";
+}
+
+void NarHooks::directoryStart(Descriptor parentFd, OsFilename name)
+{
+    openEntry(name);
+    depth++;
+    sink << "type" << "directory";
+}
+
+void NarHooks::directoryDone(Descriptor parentFd, OsFilename name)
+{
+    depth--;
+    closeEntry();
+}
+
+void NarHooks::regularFileCreated(Descriptor parentFd, OsFilename name, bool executable)
+{
+    openEntry(name);
+    sink << "type" << "regular";
+    if (executable)
+        sink << "executable" << "";
+    sink << "contents";
+    auto fd = AutoCloseFD{::openat(parentFd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)};
+    if (!fd)
+        throw SysError("opening file %s", PathFmt(descriptorToPath(parentFd) / name.path()));
+    auto st = fstat(fd.get());
+    sink << st.st_size;
+    FdSource source(fd.get());
+    SizedSource sizedSource(source, st.st_size);
+    sizedSource.drainInto(sink);
+    writePadding(st.st_size, sink);
+    closeEntry();
+}
+
+void NarHooks::symlinkCreated(Descriptor parentFd, const OsFilename & name)
+{
+    openEntry(name);
+    sink << "type" << "symlink" << "target" << readLinkAt(parentFd, name);
+    closeEntry();
+}
+
+std::unique_ptr<RestoreSinkHooks> narHooks(Sink & sink)
+{
+    sink << narVersionMagic1;
+    return std::make_unique<NarHooks>(sink);
 }
 
 void dumpString(std::string_view s, Sink & sink)
