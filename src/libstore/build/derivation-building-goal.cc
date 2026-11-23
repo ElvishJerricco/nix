@@ -401,44 +401,44 @@ static Goal::Co<void> readBuilderLog(
     }
 }
 
-struct LocalBuildRejection
+struct StoreBuildRejection
 {
     bool maxJobsZero = false;
 
-    struct NoLocalStore
+    struct NoBuildingStore
     {};
 
     /**
-     * We have a local store, but we don't have an external derivation builder (which is fine), if we did, it'd be
+     * We have a building store, but we don't have an external derivation builder (which is fine), if we did, it'd be
      * fine because we would not care about platforms and features then. Since we don't, we either have the wrong
      * platform, or we are missing some system features.
      */
-    struct WrongLocalStore
+    struct WrongBuildingStore
     {
         template<typename T>
         struct Pair
         {
             T derivation;
-            T localStore;
+            T buildingStore;
         };
 
         std::optional<Pair<std::string>> badPlatform;
         std::optional<Pair<StringSet>> missingFeatures;
     };
 
-    std::variant<NoLocalStore, WrongLocalStore> rejection;
+    std::variant<NoBuildingStore, WrongBuildingStore> rejection;
 };
 
-static BuildError reject(const LocalBuildRejection & rejection, std::string_view thingCannotBuild)
+static BuildError reject(const StoreBuildRejection & rejection, std::string_view thingCannotBuild)
 {
-    if (std::get_if<LocalBuildRejection::NoLocalStore>(&rejection.rejection))
+    if (std::get_if<StoreBuildRejection::NoBuildingStore>(&rejection.rejection))
         return BuildError(
             BuildResult::Failure::InputRejected,
-            "Unable to build with a primary store that isn't a local store; "
+            "Unable to build with a primary store that isn't a building store; "
             "either pass a different '--store' or enable remote builds.\n\n"
             "For more information check 'man nix.conf' and search for '/machines'.");
 
-    auto & wrongStore = std::get<LocalBuildRejection::WrongLocalStore>(rejection.rejection);
+    auto & wrongStore = std::get<StoreBuildRejection::WrongBuildingStore>(rejection.rejection);
 
     std::string msg = fmt("Cannot build '%s'.", Magenta(thingCannotBuild));
 
@@ -454,7 +454,7 @@ static BuildError reject(const LocalBuildRejection & rejection, std::string_view
                 "\nRequired system: '%s'"
                 "\nCurrent system: '%s'",
                 Magenta(wrongStore.badPlatform->derivation),
-                Magenta(wrongStore.badPlatform->localStore));
+                Magenta(wrongStore.badPlatform->buildingStore));
 
     if (wrongStore.missingFeatures)
         msg +=
@@ -462,13 +462,13 @@ static BuildError reject(const LocalBuildRejection & rejection, std::string_view
                 "\nRequired features: {%s}"
                 "\nAvailable features: {%s}",
                 concatStringsSep(", ", wrongStore.missingFeatures->derivation),
-                concatStringsSep<StringSet>(", ", wrongStore.missingFeatures->localStore));
+                concatStringsSep<StringSet>(", ", wrongStore.missingFeatures->buildingStore));
 
     if (wrongStore.badPlatform || wrongStore.missingFeatures) {
         // since aarch64-darwin has Rosetta 2, this user can actually run x86_64-darwin on their
         // hardware - we should tell them to run the command to install Rosetta
         if (wrongStore.badPlatform && wrongStore.badPlatform->derivation == "x86_64-darwin"
-            && wrongStore.badPlatform->localStore == "aarch64-darwin")
+            && wrongStore.badPlatform->buildingStore == "aarch64-darwin")
             msg +=
                 fmt("\nNote: run `%s` to run programs for x86_64-darwin",
                     Magenta("/usr/sbin/softwareupdate --install-rosetta && launchctl stop org.nixos.nix-daemon"));
@@ -573,12 +573,12 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
     }
     checkPathValidity(initialOutputs);
 
-    auto localBuildResult = [&]() -> std::variant<LocalBuildCapability, LocalBuildRejection> {
+    auto buildCapResult = [&]() -> std::variant<BuildCapability, StoreBuildRejection> {
         bool maxJobsZero = worker.settings.maxBuildJobs.get() == 0;
 
-        auto localStoreP = std::dynamic_pointer_cast<LocalStore>(worker.store.shared_from_this());
-        if (!localStoreP)
-            return LocalBuildRejection{.maxJobsZero = maxJobsZero, .rejection = LocalBuildRejection::NoLocalStore{}};
+        auto buildingStoreP = std::dynamic_pointer_cast<BuildingStore>(worker.store.shared_from_this());
+        if (!buildingStoreP)
+            return StoreBuildRejection{.maxJobsZero = maxJobsZero, .rejection = StoreBuildRejection::NoBuildingStore{}};
 
         /**
          * Now that we've decided we can't / won't do a remote build, check
@@ -590,27 +590,27 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
         auto * ext = settings.getLocalSettings().findExternalDerivationBuilderIfSupported(*drv);
 
         if (ext)
-            return LocalBuildCapability{localStoreP, ext};
+            return BuildCapability{buildingStoreP, ext};
 
-        using WrongLocalStore = LocalBuildRejection::WrongLocalStore;
+        using WrongBuildingStore = StoreBuildRejection::WrongBuildingStore;
 
-        WrongLocalStore wrongStore;
+        WrongBuildingStore wrongStore;
 
         if (drv->platform != settings.thisSystem.get() && !settings.extraPlatforms.get().count(drv->platform)
             && !drv->isBuiltin())
-            wrongStore.badPlatform = WrongLocalStore::Pair<std::string>{drv->platform, settings.thisSystem.get()};
+            wrongStore.badPlatform = WrongBuildingStore::Pair<std::string>{drv->platform, settings.thisSystem.get()};
 
         {
             auto required = drvOptions.getRequiredSystemFeatures(*drv);
             auto & available = worker.store.config.systemFeatures.get();
             if (std::ranges::any_of(required, [&](const std::string & f) { return !available.count(f); }))
-                wrongStore.missingFeatures = WrongLocalStore::Pair<StringSet>{required, available};
+                wrongStore.missingFeatures = WrongBuildingStore::Pair<StringSet>{required, available};
         }
 
         if (maxJobsZero || wrongStore.badPlatform || wrongStore.missingFeatures)
-            return LocalBuildRejection{.maxJobsZero = maxJobsZero, .rejection = std::move(wrongStore)};
+            return StoreBuildRejection{.maxJobsZero = maxJobsZero, .rejection = std::move(wrongStore)};
 
-        return LocalBuildCapability{localStoreP, ext};
+        return BuildCapability{buildingStoreP, ext};
     }();
 
     /* A local build slot, kept across retries of the loop below so that
@@ -761,7 +761,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
     };
 
     auto tryBuildLocally = [&]() -> Goal::Co<std::optional<LocalBuildOutcome>> {
-        if (auto * cap = std::get_if<LocalBuildCapability>(&localBuildResult)) {
+        if (auto * cap = std::get_if<BuildCapability>(&buildCapResult)) {
             PathLocks outputLocks;
             if (co_await acquireResources(outputLocks))
                 co_return Result{BuildResult::Success{
@@ -804,7 +804,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::tryToBuild(Buil
     }
 
     std::string storePath = worker.store.printStorePath(drvPath);
-    auto * rejection = std::get_if<LocalBuildRejection>(&localBuildResult);
+    auto * rejection = std::get_if<StoreBuildRejection>(&buildCapResult);
     assert(rejection);
     co_return reject(*rejection, storePath);
 }
@@ -1018,7 +1018,7 @@ Goal::Co<DerivationBuildingGoal::Result> DerivationBuildingGoal::buildWithHook(
 
 Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buildLocally(
     BuildTimings & timings,
-    LocalBuildCapability localBuildCap,
+    BuildCapability buildCap,
     const StorePathSet & inputPaths,
     std::map<std::string, InitialOutput> & initialOutputs,
     const DerivationOptions<StorePath> & drvOptions,
@@ -1141,7 +1141,7 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
             };
 
             decltype(DerivationBuilderParams::defaultPathsInChroot) defaultPathsInChroot =
-                localBuildCap.localStore->config->getLocalSettings().sandboxPaths.get();
+                buildCap.buildingStore->getLocalSettings().sandboxPaths.get();
             DesugaredEnv desugaredEnv;
 
             /* Add the closure of store paths to the chroot. */
@@ -1184,20 +1184,20 @@ Goal::Co<DerivationBuildingGoal::LocalBuildOutcome> DerivationBuildingGoal::buil
 
             /* If we have to wait and retry (see below), then `builder` will
                already be created, so we don't need to create it again. */
-            builder = localBuildCap.externalBuilder
+            builder = buildCap.externalBuilder
                           ?
 #ifdef _WIN32
                           /* No external-builder support on Windows yet. */
                           throw UnimplementedError("external builders are not yet supported on Windows")
 #else
                           makeExternalDerivationBuilder(
-                              localBuildCap.localStore,
+                              buildCap.buildingStore,
                               std::make_shared<DerivationBuildingGoalCallbacks>(*this, openLogFile, closeLogFile),
                               std::move(params),
-                              *localBuildCap.externalBuilder)
+                              *buildCap.externalBuilder)
 #endif
                           : makeDerivationBuilder(
-                                localBuildCap.localStore,
+                                buildCap.buildingStore,
                                 std::make_shared<DerivationBuildingGoalCallbacks>(*this, openLogFile, closeLogFile),
                                 std::move(params));
         }

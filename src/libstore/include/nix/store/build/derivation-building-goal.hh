@@ -60,9 +60,9 @@ private:
 
     std::unique_ptr<MaintainCount<uint64_t>> mcRunningBuilds;
 
-    struct LocalBuildCapability
+    struct BuildCapability
     {
-        std::shared_ptr<LocalStore> localStore;
+        std::shared_ptr<BuildingStore> buildingStore;
         const ExternalBuilder * externalBuilder;
     };
 
@@ -90,7 +90,7 @@ private:
         PathLocks outputLocks);
     Co<LocalBuildOutcome> buildLocally(
         BuildTimings & timings,
-        LocalBuildCapability localBuildCap,
+        BuildCapability buildCap,
         const StorePathSet & inputPaths,
         std::map<std::string, InitialOutput> & initialOutputs,
         const DerivationOptions<StorePath> & drvOptions,
