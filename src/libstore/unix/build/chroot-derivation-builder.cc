@@ -25,7 +25,9 @@ void ChrootDerivationBuilder::setBuildTmpDir()
        On macOS, we don't use an actual chroot, so this isn't
        possible. Any mitigation along these lines would have to be
        done directly in the sandbox profile. */
-    tmpDir = topTmpDir / "build";
+    UnixDerivationBuilderImpl::setBuildTmpDir();
+    assert(!tmpDir.empty());
+    tmpDir = tmpDir / "build";
     createDir(tmpDir, 0700);
 }
 

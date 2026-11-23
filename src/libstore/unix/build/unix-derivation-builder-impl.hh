@@ -66,10 +66,12 @@ protected:
     std::unique_ptr<BuildingStore::RealWriteCap> writeCap = nullptr;
 
     /**
-     * The top-level temporary directory. `tmpDir` is either equal to
-     * or a child of this directory.
+     * The scratch directory that the build will occur in. This might
+     * not be the tmpDir, because the tmpDir might be a
+     * subdirectory. MUST be set to a non-null pointer by
+     * @ref setBuildTmpDir.
      */
-    std::filesystem::path topTmpDir;
+    std::unique_ptr<BuildingStore::ScratchDir> tmpDirScratch = nullptr;
 
     /**
      * The file descriptor of the temporary directory.
@@ -190,18 +192,15 @@ protected:
      */
     PathsInChroot getPathsInSandbox();
 
-    virtual void setBuildTmpDir()
-    {
-        tmpDir = topTmpDir;
-    }
+    virtual void setBuildTmpDir();
 
     /**
      * Return the path of the temporary directory in the sandbox.
      */
     virtual std::filesystem::path tmpDirInSandbox()
     {
-        assert(!topTmpDir.empty());
-        return topTmpDir;
+        assert(!tmpDir.empty());
+        return tmpDir;
     }
 
     /**

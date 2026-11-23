@@ -92,12 +92,9 @@ const LocalSettings & LocalBuildStoreConfig::getLocalSettings() const
     return settings.getLocalSettings();
 }
 
-std::filesystem::path LocalBuildStoreConfig::getBuildDir() const
+std::optional<std::filesystem::path> LocalBuildStoreConfig::getBuildDir() const
 {
-    auto & bd = getLocalSettings().buildDir.get();
-    return bd.has_value()               ? *bd
-           : buildDir.get().has_value() ? *buildDir.get()
-                                        : AbsolutePath{stateDir.get() / "builds"};
+    return getLocalSettings().buildDir.get() ?: buildDir.get();
 }
 
 ref<Store> LocalStore::Config::openStore() const
@@ -1788,11 +1785,6 @@ std::optional<std::string> LocalStore::getVersion()
     return nixVersion;
 }
 
-std::filesystem::path LocalStore::getBuildDir() const
-{
-    return config->getBuildDir();
-}
-
 const LocalSettings & LocalStore::getLocalSettings() const
 {
     return config->getLocalSettings();
@@ -2078,6 +2070,23 @@ std::unique_ptr<BuildingStore::Freezer> LocalScratchDir::freeze(
         uidRange
 #endif
     );
+}
+
+std::unique_ptr<BuildingStore::ScratchDir> LocalStore::scratchBuildDir()
+{
+    auto buildDir = config->getBuildDir().value_or(config->stateDir.get() / "builds");
+    createDirs(buildDir);
+    auto tmpDirFn = createTempDir(buildDir, "nix", /*mode=*/0700);
+    AutoDelete del(tmpDirFn);
+    auto tmpDirFd = valueOr(
+        openDirectory(tmpDirFn, FinalSymlink::DontFollow),
+        NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening directory %s", PathFmt(tmpDirFn)));
+    return std::make_unique<LocalScratchDir>(
+        nullptr, // These cannot be used for addToStoreFromFS
+        std::move(tmpDirFd),
+        std::move(del),
+        std::move(tmpDirFn),
+        std::make_shared<InodesSeen>());
 }
 
 std::unique_ptr<BuildingStore::ScratchDir> LocalStore::scratchStoreDir()

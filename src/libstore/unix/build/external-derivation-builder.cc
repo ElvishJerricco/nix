@@ -32,12 +32,16 @@ struct ExternalDerivationBuilder : UnixDerivationBuilderImpl
 
     void setBuildTmpDir() override
     {
-        tmpDir = topTmpDir / "build";
+        UnixDerivationBuilderImpl::setBuildTmpDir();
+        assert(!tmpDir.empty());
+        tmpDir = tmpDir / "build";
         createDir(tmpDir, 0700);
     }
 
     void startChild(Descriptor builderOut) override
     {
+        auto tmpDirTop = descriptorToPathThrowing(tmpDirScratch->fd().get());
+
         if (drvOptions.getRequiredSystemFeatures(drv).count("recursive-nix"))
             throw Error("'recursive-nix' is not supported yet by external derivation builders");
 
@@ -57,7 +61,7 @@ struct ExternalDerivationBuilder : UnixDerivationBuilderImpl
                 j.emplace(name, rewriteStrings(value, inputRewrites));
             json.emplace("env", std::move(j));
         }
-        json.emplace("topTmpDir", topTmpDir.native());
+        json.emplace("topTmpDir", tmpDirTop.native());
         json.emplace("tmpDir", tmpDir.native());
         json.emplace("tmpDirInSandbox", tmpDirInSandbox().native());
         json.emplace("storeDir", store->getStoreDir());
@@ -79,7 +83,7 @@ struct ExternalDerivationBuilder : UnixDerivationBuilderImpl
         // TODO(cole-h): writing this to stdin is too much effort right now, if we want to revisit
         // that, see this comment by Eelco about how to make it not suck:
         // https://github.com/DeterminateSystems/nix-src/pull/141#discussion_r2205493257
-        auto jsonFile = std::filesystem::path{topTmpDir} / "build.json";
+        auto jsonFile = tmpDirTop / "build.json";
         writeFile(jsonFile, json.dump());
 
         pid = startProcess([&]() {
@@ -98,7 +102,7 @@ struct ExternalDerivationBuilder : UnixDerivationBuilderImpl
                 if (chdir(tmpDir.c_str()) == -1)
                     throw SysError("changing into %1%", PathFmt(tmpDir));
 
-                chownToBuilder(topTmpDir);
+                chownToBuilder(tmpDirTop);
 
                 setUser();
 

@@ -29,8 +29,6 @@ struct BuildingStore : virtual StoreDirConfig, virtual RealPathStore, virtual Pa
 {
     virtual ~BuildingStore();
 
-    virtual std::filesystem::path getBuildDir() const = 0;
-
     virtual const LocalSettings & getLocalSettings() const = 0;
 
     /**
@@ -114,6 +112,13 @@ struct BuildingStore : virtual StoreDirConfig, virtual RealPathStore, virtual Pa
          */
         virtual void leak() = 0;
     };
+
+    /**
+     * Create a scratch directory under a parent directory determined
+     * by the build-dir setting. This should not be used with @ref
+     * addToStoreFromFS.
+     */
+    virtual std::unique_ptr<ScratchDir> scratchBuildDir() = 0;
 
     /**
      * Create a @ref ScratchDir suitable for adding files to the

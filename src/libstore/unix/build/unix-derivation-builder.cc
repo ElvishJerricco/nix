@@ -324,16 +324,8 @@ AutoCloseFD UnixDerivationBuilderImpl::startBuild()
        calls. */
     prepareUser();
 
-    auto buildDir = store->getBuildDir();
-
-    createDirs(buildDir);
-
-    if (buildUser)
-        checkNotWorldWritable(buildDir);
-
     /* Create a temporary directory where the build will take
        place. */
-    topTmpDir = createTempDir(buildDir, "nix", 0700);
     setBuildTmpDir();
     assert(!tmpDir.empty());
 
@@ -541,6 +533,15 @@ PathsInChroot UnixDerivationBuilderImpl::getPathsInSandbox()
     }
 
     return pathsInChroot;
+}
+
+void UnixDerivationBuilderImpl::setBuildTmpDir()
+{
+    tmpDirScratch = store->scratchBuildDir();
+    assert(tmpDirScratch);
+    tmpDir = descriptorToPathThrowing(tmpDirScratch->fd().get());
+    if (buildUser)
+        checkNotWorldWritable(tmpDir);
 }
 
 void UnixDerivationBuilderImpl::prepareSandbox()
@@ -1049,7 +1050,7 @@ void UnixDerivationBuilderImpl::cleanupBuild(bool force)
             deleteOutput(i);
     }
 
-    if (topTmpDir != "") {
+    if (tmpDirScratch) {
         /* As an extra precaution, even in the event of `deletePath` failing to
          * clean up, the `tmpDir` will be chowned as if we were to move
          * it inside the Nix store.
@@ -1057,17 +1058,19 @@ void UnixDerivationBuilderImpl::cleanupBuild(bool force)
          * This hardens against an attack which smuggles a file descriptor
          * to make use of the temporary directory.
          */
-        chmod(topTmpDir, 0000);
+        if (fchmod(tmpDirScratch->fd().get(), 0000))
+            throw SysError("setting permissions on %s", PathFmt(descriptorToPath(tmpDirScratch->fd().get())));
 
         /* Don't keep temporary directories for builtins because they
            might have privileged stuff (like a copy of netrc). */
         if (settings.keepFailed && !force && !drv.isBuiltin()) {
             printError("note: keeping build directory %s", PathFmt(tmpDir));
-            chmod(topTmpDir, 0755);
+            if (fchmod(tmpDirScratch->fd().get(), 0755))
+                throw SysError("setting permissions on %s", PathFmt(descriptorToPath(tmpDirScratch->fd().get())));
             chmod(tmpDir, 0755);
-        } else
-            deletePath(topTmpDir);
-        topTmpDir = "";
+            tmpDirScratch->leak();
+        }
+        tmpDirScratch.reset();
         tmpDir = "";
     }
 }

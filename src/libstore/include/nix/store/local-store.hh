@@ -79,7 +79,7 @@ public:
      */
     const LocalSettings & getLocalSettings() const;
 
-    std::filesystem::path getBuildDir() const;
+    std::optional<std::filesystem::path> getBuildDir() const;
 };
 
 struct LocalStoreConfig : std::enable_shared_from_this<LocalStoreConfig>,
@@ -482,7 +482,7 @@ protected:
         bool & errors);
 
 public:
-    std::filesystem::path getBuildDir() const override;
+    std::unique_ptr<ScratchDir> scratchBuildDir() override;
 
     const LocalSettings & getLocalSettings() const override;
 
