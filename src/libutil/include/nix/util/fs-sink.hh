@@ -177,12 +177,24 @@ struct RestoreSink : FileSystemObjectSink
 private:
     void anchor() override;
 
-    RestoreSinkHooks * hooks = nullptr;
+    std::shared_ptr<std::vector<std::shared_ptr<RestoreSinkHooks>>> hooks;
 
     /**
      * Owns `parentDir`, when this sink was made by `forPath`.
      */
     AutoCloseFD ownedParentDir;
+
+    RestoreSink(
+        Descriptor parentDir,
+        OsFilename name,
+        bool startFsync,
+        std::shared_ptr<std::vector<std::shared_ptr<RestoreSinkHooks>>> hooks)
+        : hooks{std::move(hooks)}
+        , parentDir{parentDir}
+        , name{std::move(name)}
+        , startFsync{startFsync}
+    {
+    }
 
     /**
      * The directory to create the entry in.
@@ -216,12 +228,15 @@ public:
     {
         AutoCloseFD directory;
         bool startFsync;
-        RestoreSinkHooks * hooks;
+        std::shared_ptr<std::vector<std::shared_ptr<RestoreSinkHooks>>> hooks;
 
         friend struct RestoreSink;
 
     public:
-        Directory(AutoCloseFD directory, bool startFsync = false, RestoreSinkHooks * hooks = nullptr)
+        Directory(
+            AutoCloseFD directory,
+            bool startFsync = false,
+            std::shared_ptr<std::vector<std::shared_ptr<RestoreSinkHooks>>> hooks = nullptr)
             : directory{std::move(directory)}
             , startFsync{startFsync}
             , hooks{hooks}
@@ -231,11 +246,16 @@ public:
         void createChild(FilenameView name, ChildCreatedCallback callback) override;
     };
 
-    RestoreSink(Descriptor parentDir, OsFilename name, bool startFsync = false, RestoreSinkHooks * hooks = nullptr)
-        : hooks{hooks}
-        , parentDir{parentDir}
-        , name{std::move(name)}
-        , startFsync{startFsync}
+    RestoreSink(
+        Descriptor parentDir,
+        OsFilename name,
+        bool startFsync = false,
+        std::vector<std::shared_ptr<RestoreSinkHooks>> hooks = {})
+        : RestoreSink(
+              std::move(parentDir),
+              std::move(name),
+              std::move(startFsync),
+              std::make_shared<std::vector<std::shared_ptr<RestoreSinkHooks>>>(std::move(hooks)))
     {
     }
 
@@ -250,8 +270,10 @@ public:
      * @throws Error if @p dstPath is empty, or its last component is
      * not a valid file name (e.g. `.` or `..`).
      */
-    static RestoreSink
-    forPath(const std::filesystem::path & dstPath, bool startFsync, RestoreSinkHooks * hooks = nullptr);
+    static RestoreSink forPath(
+        const std::filesystem::path & dstPath,
+        bool startFsync,
+        std::vector<std::shared_ptr<RestoreSinkHooks>> hooks = {});
 
     void createDirectory(DirectoryCreatedCallback callback) override;
 

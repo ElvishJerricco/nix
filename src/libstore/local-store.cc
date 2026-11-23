@@ -1116,14 +1116,14 @@ void LocalStore::addToStore(const ValidPathInfo & info, Source & source, RepairF
                 HashSink hashSink(HashAlgorithm::SHA256);
 
                 TeeSource wrapperSource{source, hashSink};
-                auto canonicalisingRestoreHooks =
-                    makeCanonicalisingRestoreHooks(NIX_WHEN_SUPPORT_ACLS2(config->getLocalSettings().ignoredAcls));
+                std::vector<std::shared_ptr<RestoreSinkHooks>> restoreHooks = {std::shared_ptr(
+                    makeCanonicalisingRestoreHooks(NIX_WHEN_SUPPORT_ACLS2(config->getLocalSettings().ignoredAcls)))};
 
                 RestoreSink restoreSink{
                     tempDirFd.get(),
                     tempName,
                     config->getLocalSettings().fsyncStorePaths,
-                    canonicalisingRestoreHooks.get(),
+                    restoreHooks,
                 };
                 parseDump(restoreSink, wrapperSource);
 
@@ -1196,8 +1196,7 @@ void LocalStore::addToStore(const ValidPathInfo & info, Source & source, RepairF
                        are on the same filesystem) with overlayfs https://github.com/NixOS/nix/issues/6262.
                        Since we couldn't rename, this won't be atomic and we have to gradually copy to the realPath. */
                     warn("can't rename %s as %s, copying instead", PathFmt(tempPath), PathFmt(realPath));
-                    auto copySink = RestoreSink::forPath(
-                        realPath, /*startFsync=*/false, /*hooks=*/canonicalisingRestoreHooks.get());
+                    auto copySink = RestoreSink::forPath(realPath, /*startFsync=*/false, /*hooks=*/restoreHooks);
                     copyRecursive(*makeFSSourceAccessor(tempPath), CanonPath::root, copySink);
                 }
 
@@ -1308,8 +1307,8 @@ StorePath LocalStore::addToStoreFromDump(
        wrong sort, and we need to rehash.
        References are also in store path, if scanning we will need to move */
     bool inMemoryAndDontNeedRestore = inMemory && methodsMatch && !filterReferences;
-    auto canonicalisingRestoreHooks =
-        makeCanonicalisingRestoreHooks(NIX_WHEN_SUPPORT_ACLS2(config->getLocalSettings().ignoredAcls));
+    std::vector<std::shared_ptr<RestoreSinkHooks>> restoreHooks = {std::shared_ptr(
+        makeCanonicalisingRestoreHooks(NIX_WHEN_SUPPORT_ACLS2(config->getLocalSettings().ignoredAcls)))};
 
     if (!inMemoryAndDontNeedRestore) {
         /* Drain what we pulled so far, and then keep on pulling */
@@ -1325,7 +1324,7 @@ StorePath LocalStore::addToStoreFromDump(
             tempDirFd.get(),
             tempName,
             localSettings.fsyncStorePaths,
-            canonicalisingRestoreHooks.get(),
+            restoreHooks,
         };
         restorePath(restoreSink, bothSource, dumpMethod);
 
@@ -1378,8 +1377,7 @@ StorePath LocalStore::addToStoreFromDump(
                 switch (fim) {
                 case FileIngestionMethod::Flat:
                 case FileIngestionMethod::NixArchive: {
-                    auto restoreSink =
-                        RestoreSink::forPath(realPath, localSettings.fsyncStorePaths, canonicalisingRestoreHooks.get());
+                    auto restoreSink = RestoreSink::forPath(realPath, localSettings.fsyncStorePaths, restoreHooks);
                     restorePath(restoreSink, dumpSource, (FileSerialisationMethod) fim);
                     break;
                 }
@@ -1402,8 +1400,7 @@ StorePath LocalStore::addToStoreFromDump(
                        are on the same filesystem) with overlayfs https://github.com/NixOS/nix/issues/6262.
                        Since we couldn't rename, this won't be atomic and we have to gradually copy to the realPath. */
                     warn("can't rename %s as %s, copying instead", PathFmt(tempPath), PathFmt(realPath));
-                    auto copySink = RestoreSink::forPath(
-                        realPath, /*startFsync=*/false, /*hooks=*/canonicalisingRestoreHooks.get());
+                    auto copySink = RestoreSink::forPath(realPath, /*startFsync=*/false, /*hooks=*/restoreHooks);
                     copyRecursive(*makeFSSourceAccessor(tempPath), CanonPath::root, copySink);
                     delTempDir->deletePath();
                 }

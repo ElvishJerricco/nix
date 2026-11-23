@@ -83,7 +83,8 @@ static GlobalConfig::Register r1(&restoreSinkSettings);
 
 } // namespace
 
-RestoreSink RestoreSink::forPath(const std::filesystem::path & dstPath_, bool startFsync, RestoreSinkHooks * hooks)
+RestoreSink RestoreSink::forPath(
+    const std::filesystem::path & dstPath_, bool startFsync, std::vector<std::shared_ptr<RestoreSinkHooks>> hooks)
 {
     if (dstPath_.empty())
         throw Error("restore destination path is empty");
@@ -110,7 +111,7 @@ RestoreSink RestoreSink::forPath(const std::filesystem::path & dstPath_, bool st
     auto parentFd = valueOr(
         openDirectory(parentPath, FinalSymlink::Follow),
         NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening parent directory of %s", PathFmt(dstPath)));
-    RestoreSink sink{parentFd.get(), std::move(name), startFsync, hooks};
+    RestoreSink sink{parentFd.get(), std::move(name), startFsync, std::move(hooks)};
     sink.ownedParentDir = std::move(parentFd);
     sink.mustBeDirectory = mustBeDirectory;
     return sink;
@@ -155,7 +156,8 @@ void RestoreSink::createDirectory(DirectoryCreatedCallback callback)
     Directory dir{std::move(dirFd), startFsync, hooks};
     callback(dir);
     if (hooks)
-        hooks->directoryDone(parentDir, name);
+        for (auto & hook : *hooks)
+            hook->directoryDone(parentDir, name);
 }
 
 struct RestoreRegularFile : FileSystemObjectSink::OnRegularFile, FdSink
@@ -231,7 +233,8 @@ void RestoreSink::createRegularFile(bool isExecutable, RegularFileCreatedCallbac
     }
 #endif
     if (hooks)
-        hooks->regularFileCreated(parentDir, name, isExecutable);
+        for (auto & hook : *hooks)
+            hook->regularFileCreated(parentDir, name, isExecutable);
 }
 
 void RestoreRegularFile::preallocateContents(uint64_t len)
@@ -270,7 +273,8 @@ void RestoreSink::createSymlink(const std::string & target)
 #endif
     );
     if (hooks)
-        hooks->symlinkCreated(parentDir, name);
+        for (auto & hook : *hooks)
+            hook->symlinkCreated(parentDir, name);
 }
 
 void RegularFileSink::createRegularFile(bool isExecutable, RegularFileCreatedCallback func)
