@@ -308,6 +308,23 @@ namespace unix {
  */
 void fchmodatTryNoFollow(Descriptor dirFd, const OsCanonPath & path, mode_t mode);
 
+/**
+ * Take ownership of a single file, set its mode, and ensure no other
+ * user has an open writable file descriptor to it.
+ *
+ * Callers must ensure that dirFd and path name a path that cannot be
+ * renamed by another user, relative to dirFd. This doesn't
+ * necessarily require that dirFd refers to a directory that could not
+ * be moved within its parent by another user, but it does require
+ * that the directory levels in between dirFd and path could not be.
+ *
+ * This uses leases, on platforms that support it, to check if files
+ * are already unopened. Otherwise, regular files are replaced with
+ * copies to isolate them. When possible, these copies are made
+ * similarly to cp --reflink. Returns true if a copy had to be made.
+ */
+bool takeFile(Descriptor dirFd, const OsCanonPath & path, mode_t mode);
+
 } // namespace unix
 #endif
 

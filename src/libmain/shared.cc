@@ -189,6 +189,15 @@ void initNix(bool loadConfig)
         throw SysError("handling multiplexed interrupt");
 #endif
 
+#ifdef __linux__
+    /* Ignore SIGIO. We use file leases to check that we have
+       exclusive access to files, but don't actually need the signal;
+       see leaseFile */
+    act.sa_handler = SIG_IGN;
+    if (sigaction(SIGIO, &act, 0))
+        throw SysError("handling SIGIO");
+#endif
+
 #ifdef __APPLE__
     /* HACK: on darwin, we need can’t use sigprocmask with SIGWINCH.
      * Instead, add a dummy sigaction handler, and signalHandlerThread

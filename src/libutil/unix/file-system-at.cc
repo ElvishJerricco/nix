@@ -31,6 +31,11 @@
 #include "util-unix-config-private.hh"
 #include "unix/unix-modes.hh"
 
+#if HAVE_FCLONEFILEAT
+#  include <sys/attr.h>
+#  include <sys/clonefile.h>
+#endif
+
 namespace nix {
 
 #ifdef __linux__
@@ -150,6 +155,104 @@ void unix::fchmodatTryNoFollow(Descriptor dirFd, const OsCanonPath & path, mode_
     if (res == -1) {
         throw SysError([&] { return HintFmt("fchmodat %s", PathFmt(descriptorToPath(dirFd) / path.path())); });
     }
+}
+
+#ifdef __linux__
+/*
+ * Lease a file momentarily to check that no other open file
+ * descriptor exists in any process. The lease is immediately
+ * released. Before calling, the caller should have changed the owner
+ * and mode such that other users cannot open the file. The
+ * permissions ensure no new FDs can be opened, and the lease checks
+ * that none remain from beforehand. This way, it is not necessary to
+ * monitor for a SIGIO signal from the lease.
+ */
+static bool leaseFile(int fd)
+{
+    debug("Taking file by lease: %s", PathFmt(descriptorToPath(fd)));
+
+    if (fcntl(fd, F_SETLEASE, F_WRLCK)) {
+        if (errno == EINVAL || errno == EAGAIN) {
+            debug("couldn't use F_SETLEASE on %s: %s", PathFmt(descriptorToPath(fd)), strerror(errno));
+            return false;
+        } else {
+            throw SysError("setting lease on %s", PathFmt(descriptorToPath(fd)));
+        }
+    }
+    if (fcntl(fd, F_SETLEASE, F_UNLCK)) {
+        throw SysError("removing lease from %s", PathFmt(descriptorToPath(fd)));
+    }
+    return true;
+}
+#else
+static bool leaseFile(int fd)
+{
+    return false;
+}
+#endif
+
+static bool tryFCloneFileAt(Descriptor oldFd, Descriptor newDirFd, const std::filesystem::path & newPath)
+{
+#if HAVE_FCLONEFILEAT
+    if (::fclonefileat(oldFd, newDirFd, newPath.c_str(), 0)) {
+        if (errno != ENOTSUP && errno != EXDEV)
+            throw SysError(
+                "copying %s to %s", PathFmt(descriptorToPath(oldFd)), PathFmt(descriptorToPath(newDirFd) / newPath));
+        return false;
+    } else
+        return true;
+#else
+    return false;
+#endif
+}
+
+static void copyRegularFile(Descriptor oldFd, Descriptor newDirFd, const std::filesystem::path & newPath)
+{
+    if (tryFCloneFileAt(oldFd, newDirFd, newPath))
+        return;
+
+    PosixStat oldSt = fstat(oldFd);
+
+    auto newFd =
+        AutoCloseFD{::openat(newDirFd, newPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, oldSt.st_mode & 0777)};
+    if (!newFd)
+        throw SysError("opening %s", PathFmt(descriptorToPath(newDirFd) / newPath));
+
+    size_t written = 0;
+    if (tryCopyFdRangeFast(oldFd, newFd.get(), 0, oldSt.st_size, written))
+        return;
+
+    FdSink dst(newFd.get());
+    drainFD(oldFd, dst);
+    dst.flush();
+}
+
+bool unix::takeFile(Descriptor dirFd, const OsCanonPath & path, mode_t mode)
+{
+    assert((mode & ~0755) == 0);
+    PosixStat st = fstatat(dirFd, path.path());
+    if ((st.st_uid != geteuid() || st.st_gid != getegid())
+        && ::fchownat(dirFd, path.c_str(), geteuid(), getegid(), AT_SYMLINK_NOFOLLOW))
+        throw SysError("changing ownership of %s", PathFmt(descriptorToPath(dirFd) / path.path()));
+
+    if (!S_ISLNK(st.st_mode) && (st.st_mode & 0755) != mode)
+        unix::fchmodatTryNoFollow(dirFd, path, mode);
+
+    if (S_ISREG(st.st_mode)) {
+        auto fd = valueOr(
+            openFileReadonlyAt(dirFd, path.path()),
+            NIX_THROW_NATIVE_SYS_ERROR_HANDLER("opening file %s", PathFmt(descriptorToPath(dirFd) / path.path())));
+        if (!leaseFile(fd.get())) {
+            if (::unlinkat(dirFd, path.c_str(), 0) == -1) {
+                throw SysError("unlinking %s", PathFmt(descriptorToPath(dirFd) / path.path()));
+            }
+            copyRegularFile(fd.get(), dirFd, path.path());
+            return true;
+        }
+    } else if (!(S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode))) {
+        throw Error("file %s has an unsupported type", PathFmt(descriptorToPath(dirFd) / path.path()));
+    }
+    return false;
 }
 
 static Result<AutoCloseFD, NativeError> openFileEnsureBeneathNoSymlinksIterative(

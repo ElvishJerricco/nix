@@ -69,6 +69,23 @@ configdata_unix.set(
   description : 'Optionally used for optimised file copying',
 )
 
+# Detects macOS's FD reflink operation.
+have_fclonefileat = cxx.links(
+  '''#include <sys/attr.h>
+#include <sys/clonefile.h>
+int main() {
+  int r = fclonefileat(0, 0, "", 0);
+}
+  ''',
+  name : 'have fclonefileat',
+)
+
+configdata_unix.set(
+  'HAVE_FCLONEFILEAT',
+  have_fclonefileat.to_int(),
+  description : 'Optionally used for optimised file copying',
+)
+
 config_unix_priv_h = configure_file(
   configuration : configdata_unix,
   output : 'util-unix-config-private.hh',
