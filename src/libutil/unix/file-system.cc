@@ -55,6 +55,29 @@ openNewFileForWrite(const std::filesystem::path & path, mode_t mode, OpenNewFile
     return openResult(::open(path.c_str(), flags, mode));
 }
 
+std::optional<std::filesystem::path> descriptorToDetectedPath(Descriptor fd)
+{
+#if defined(__linux__)
+    try {
+        return readLink("/proc/self/fd/" + std::to_string(fd));
+    } catch (SystemError &) {
+    }
+#elif HAVE_F_GETPATH
+    /* F_GETPATH requires PATH_MAX buffer per POSIX */
+    char buf[PATH_MAX];
+    if (fcntl(fd, F_GETPATH, buf) != -1)
+        return buf;
+#endif
+    return std::nullopt;
+}
+
+static bool descriptorStatCheck(Descriptor fd, const std::filesystem::path & p)
+{
+    auto fdSt = nix::fstat(fd);
+    auto pSt = nix::maybeLstat(p);
+    return pSt && fdSt.st_ino == pSt->st_ino && fdSt.st_dev == pSt->st_dev;
+}
+
 std::filesystem::path descriptorToPath(Descriptor fd)
 {
     // This function is used a lot when constructing SysError, so
@@ -69,20 +92,35 @@ std::filesystem::path descriptorToPath(Descriptor fd)
     if (fd == STDERR_FILENO)
         return "<stderr>";
 
-#if defined(__linux__)
-    try {
-        return readLink("/proc/self/fd/" + std::to_string(fd));
-    } catch (SystemError &) {
-    }
-#elif HAVE_F_GETPATH
-    /* F_GETPATH requires PATH_MAX buffer per POSIX */
-    char buf[PATH_MAX];
-    if (fcntl(fd, F_GETPATH, buf) != -1)
-        return buf;
-#endif
-
     /* Fallback for unknown fd or unsupported platform */
-    return "<fd " + std::to_string(fd) + ">";
+    return descriptorToDetectedPath(fd)
+        .transform([&](auto p) {
+            try {
+                if (descriptorStatCheck(fd, p))
+                    return p;
+            } catch (SystemError &) {
+            }
+            return "<foreign-path>" / p.relative_path();
+        })
+        .value_or("<fd " + std::to_string(fd) + ">");
+}
+
+std::optional<std::filesystem::path> descriptorToPathChecked(Descriptor fd)
+{
+    return descriptorToDetectedPath(fd).and_then([&](auto p) -> std::optional<std::filesystem::path> {
+        if (descriptorStatCheck(fd, p))
+            return p;
+        else
+            return std::nullopt;
+    });
+}
+
+std::filesystem::path descriptorToPathThrowing(Descriptor fd)
+{
+    auto p = descriptorToPathChecked(fd);
+    if (!p)
+        throw Error("cannot find path for file descriptor '%1%' (guess: %2%)", fd, PathFmt(descriptorToPath(fd)));
+    return *p;
 }
 
 std::filesystem::path defaultTempDir()

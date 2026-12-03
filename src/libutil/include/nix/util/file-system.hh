@@ -183,14 +183,43 @@ bool pathAccessible(const std::filesystem::path & path);
 std::filesystem::path readLink(const std::filesystem::path & path);
 
 /**
- * Get the path associated with a file descriptor.
+ * Get a path associated with a file descriptor, if the platform
+ * supports it. May return incorrect paths, depending on the platform
+ * and circumstance (e.g. FDs from other linux mount namespaces will
+ * return their paths in that other namespace).
  *
- * @note One MUST only use this for error handling, because it creates
- * TOCTOU issues. We don't mind if error messages point to out of date
- * paths (that is a rather trivial TOCTOU --- the error message is best
- * effort) but for anything else we do.
+ * @note Even correct paths are prone to TOCTOU; one MUST only use
+ * this when it's known that adversaries aren't able to modify the
+ * ancestor directories of the path.
+ */
+std::optional<std::filesystem::path> descriptorToDetectedPath(Descriptor fd);
+
+/**
+ * Similar to @ref descriptorToDetectedPath, but returns aesthetic
+ * diagnostic paths that may or may not be a detected and/or incorrect
+ * path.
+ *
+ * @note One MUST only use this for error messages.
  */
 std::filesystem::path descriptorToPath(Descriptor fd);
+
+/**
+ * Similar to @ref descriptorToDetectedPath, but returns @ref
+ * std::nullopt if the path does not have the same st_dev and
+ * st_ino. This ensures that the path refers to the correct file (at
+ * the time of checking), but it may still refer to a different mount.
+ *
+ * @note Even correct paths are prone to TOCTOU; one MUST only use
+ * this when it's known that adversaries aren't able to modify the
+ * ancestor directories of the path.
+ */
+std::optional<std::filesystem::path> descriptorToPathChecked(Descriptor fd);
+
+/**
+ * Same as @ref descriptorToPathChecked, but throws when the path
+ * can't be determined or does not have the right st_dev or st_ino.
+ */
+std::filesystem::path descriptorToPathThrowing(Descriptor fd);
 
 /**
  * Type-safe boolean for whether to follow the final symlink component.
