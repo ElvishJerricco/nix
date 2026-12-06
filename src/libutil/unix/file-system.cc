@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -122,6 +123,18 @@ std::filesystem::path descriptorToPathThrowing(Descriptor fd)
 std::filesystem::path defaultTempDir()
 {
     return getEnvOsNonEmpty("TMPDIR").value_or("/tmp");
+}
+
+void checkNotWorldWritable(std::filesystem::path path)
+{
+    while (true) {
+        auto st = lstat(path);
+        if ((st.st_mode & S_IWOTH) || S_ISLNK(st.st_mode))
+            throw Error("Path %s is world-writable or a symlink. That's not allowed for security.", PathFmt(path));
+        if (path == path.parent_path())
+            break;
+        path = path.parent_path();
+    }
 }
 
 PosixStat lstat(const std::filesystem::path & path)

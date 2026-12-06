@@ -507,6 +507,15 @@ std::pair<AutoCloseFD, std::filesystem::path> createTempFile(const std::filesyst
 std::filesystem::path defaultTempDir();
 
 /**
+ * Check that a path, and all its ancestors, are not writable by users
+ * other than their owners / groups. This only establishes trust that
+ * the path could not be prone to TOCTOU issues caused by users other
+ * than those owners / groups; it does not check for TOCTOU issues
+ * caused by those owners / groups.
+ */
+void checkNotWorldWritable(std::filesystem::path path);
+
+/**
  * Interpret `exe` as a location in the ambient file system and return
  * whether it resolves to a file that is executable.
  */

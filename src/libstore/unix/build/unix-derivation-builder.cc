@@ -225,19 +225,6 @@ void handleChildException(bool sendException)
     }
 }
 
-static void checkNotWorldWritable(std::filesystem::path path)
-{
-    while (true) {
-        auto st = lstat(path);
-        if (st.st_mode & S_IWOTH)
-            throw Error("Path %s is world-writable or a symlink. That's not allowed for security.", PathFmt(path));
-        if (path == path.parent_path())
-            break;
-        path = path.parent_path();
-    }
-    return;
-}
-
 AutoCloseFD UnixDerivationBuilderImpl::startBuild()
 {
     if (useBuildUsers(localSettings)) {
