@@ -23,6 +23,18 @@ libplugintest = shared_module(
 plugin_tests += [ 'register-setting-and-primop.sh' ]
 plugin_test_deps += [ libplugintest ]
 
+libstore_plugin = shared_module(
+  'store_plugin',
+  'src/store_plugin.cc',
+  dependencies : [
+    dependency('nix-store'),
+  ],
+  build_by_default : false,
+)
+
+plugin_tests += [ 'store_plugin.sh' ]
+plugin_test_deps += [ libstore_plugin ]
+
 if get_option('plugin-c-api') and not host_machine.system().startswith('windows')
   libplugintest_dlsym = shared_module(
     'plugintest_dlsym',
