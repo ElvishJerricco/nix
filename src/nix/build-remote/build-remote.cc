@@ -1,3 +1,4 @@
+#include "nix/util/config-global.hh"
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
@@ -100,7 +101,7 @@ static int main_build_remote(int argc, char ** argv)
         while (readInt(source)) {
             auto name = readString(source);
             auto value = readString(source);
-            settings.set(name, value);
+            globalConfig.set(name, value);
         }
 
         auto maxBuildJobs = settings.getWorkerSettings().maxBuildJobs;

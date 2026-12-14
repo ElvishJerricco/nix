@@ -88,7 +88,8 @@ HookInstance::HookInstance(const Strings & _buildHook, std::chrono::milliseconds
     std::map<std::string, Config::SettingInfo> settings;
     globalConfig.getSettings(settings);
     for (auto & setting : settings)
-        sink << 1 << setting.first << setting.second.value;
+        if (!setting.second.excludedFromFullSerialisation)
+            sink << 1 << setting.first << setting.second.value;
     sink << 0;
 }
 
